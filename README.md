@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.2
+# DISCO Pilot 0.1.3
 
 A local Windows application for FESCO live feeder selection, fetching and shapefile export. The interface runs outside ArcMap using the Python and licence installed with ArcGIS Desktop 10.8.
 
@@ -49,7 +49,7 @@ This version implements selection, hierarchy filtering, live fetching, preview, 
 
 Run `python -m unittest discover -s tests -v`. The suite includes actual Tk interface tests when a display is available and skips them on headless runs. GUI tests invoke the load, fetch and export buttons, launch worker subprocesses with a test-only ArcPy adapter, inspect previews and verify the resulting ZIP manifest. They cover 800x550 windows, multiple Tk scale values, mouse-wheel page scrolling, direct ID fetch, visible worker failures and pythonw launcher handling. Worker tests also cover embedded MXD connections, repeated IDs, empty results and source filters.
 
-The 24-test suite passed under a virtual display using an actual CPython 2.7.18 runtime, and also passed under Python 3. Regression checks cover both GUI and worker JSON writers with ASCII settings and Unicode records. Simulated ArcPy records exercise workflow integration. The Windows launcher, actual ArcGIS geometry conversion and VPN-backed live server require validation on the user's PC.
+The suite contains 28 tests, including a loop over all 127 non-empty layer selections with single-feeder, multiple-feeder and empty-result scopes (381 fetch/export cases per run). Local runs passed on CPython 2.7.18 and Python 3. Windows-specific launch checks cover inherited environment values, redirected standard handles and pythonw-to-python worker selection. GitHub Actions runs the suite on Windows with x86 Python 2.7.18 through both python.exe and pythonw.exe. The current native run results are recorded in TEST_REPORT.md. Simulated ArcPy records exercise workflow integration. The PowerShell launcher with an actual ArcGIS installation, ArcGIS geometry conversion, and VPN-backed live server require validation on the user's PC.
 
 Official references
 

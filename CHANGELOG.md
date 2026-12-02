@@ -1,5 +1,13 @@
 # Changes
 
+## 0.1.3
+
+- Removed the custom subprocess environment that Windows Python 2.7 rejects when it contains Unicode values.
+- Redirected and closed worker stdin to support GUI launches with absent console handles.
+- Logged worker launch failures in the visible status and operation log.
+- Added the Windows launch regression and 381 layer/feeder selection cases.
+- Added native Windows x86 Python 2.7.18 CI for console and pythonw execution.
+
 ## 0.1.2
 
 - Fixed Python 2.7 Unicode text writes for settings, job requests, worker results and export manifests.
