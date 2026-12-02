@@ -28,10 +28,11 @@ jobs:
         shell: powershell
         run: |
           $python = Join-Path $env:RUNNER_TEMP 'disco-python27\python.exe'
-          & $python -m unittest discover -s tests -v *> console-tests.log
-          $code = $LASTEXITCODE
-          Get-Content console-tests.log -Tail 65
-          if ($code -ne 0) { exit $code }
+          $stdout = Join-Path $env:RUNNER_TEMP 'console-stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'console-tests.log'
+          $process = Start-Process $python -ArgumentList '-m unittest discover -s tests -v' -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          Get-Content $stderr -Tail 100
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
       - name: Run native Windows pythonw tests
         shell: powershell
         run: |
