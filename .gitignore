@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+*.sde
+*.mxd
+*.gdb/
+*.log
+*.zip
+.DS_Store
+data/
