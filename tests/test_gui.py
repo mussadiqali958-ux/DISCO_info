@@ -114,6 +114,12 @@ class GUIWorkflowTests(unittest.TestCase):
         self.assertTrue(any(item[0] == 'showerror' for item in self.notifications))
         self.assertIn('does not exist', self.instance.log.get('1.0', 'end'))
 
+    def test_gui_writes_settings_in_python27_text_stream(self):
+        path = os.path.join(self.directory, 'settings.json')
+        value = {'source': 'C:/Users/HP/Desktop/FESCO_Db.mxd', 'connection': ''}
+        self.app_module.save_json(path, value)
+        self.assertEqual(self.app_module.load_json(path, None), value)
+
     def test_pythonw_launcher_uses_python_exe_for_worker(self):
         executable = self.app_module.sys.executable
         popen = self.app_module.subprocess.Popen

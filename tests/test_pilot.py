@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from model import build_catalog, filter_catalog, feeder_ids
+from model import build_catalog, filter_catalog, feeder_ids, string_type
 import worker
 
 
@@ -61,6 +61,19 @@ class WorkbookTests(unittest.TestCase):
             self.assertEqual(rows[0]['code'], '001')
             self.assertNotIn('id', rows[0])
             self.assertEqual(rows[0]['circle'], 'Example Circle')
+        finally:
+            shutil.rmtree(directory)
+
+
+class JSONCompatibilityTests(unittest.TestCase):
+    def test_worker_writes_ascii_settings_and_unicode_records(self):
+        directory = tempfile.mkdtemp()
+        try:
+            path = os.path.join(directory, 'result.json')
+            for value in ({'ok': True, 'rows': 18}, {'name': '\u0641\u06cc\u0688\u0631', 'error': '\u00e9'}):
+                worker.write_json(path, value)
+                with io.open(path, encoding='utf-8') as handle:
+                    self.assertEqual(json.load(handle), value)
         finally:
             shutil.rmtree(directory)
 
@@ -237,7 +250,7 @@ class MXDArcPy(FakeArcPy):
         self.layers = []
         self.schemas = {}
         self.mapping = self
-        self.env = type('Environment', (object,), {})()
+        self.env = type(str('Environment'), (object,), {})()
         for key, label, view, shape in worker.LAYERS:
             self.layers.append(LiveLayer('PDMS_FESCO.dbo.' + view, [(18, '001', 'City', (1, 2)), (18, '001', 'City', (1, 2)), (20, '002', 'City', (3, 4))]))
     def ProductInfo(self):
@@ -251,7 +264,7 @@ class MXDArcPy(FakeArcPy):
     def SelectLayerByAttribute_management(self, layer, action, *args):
         layer.selected = False
     def Describe(self, layer):
-        return type('Description', (object,), {'spatialReference': 'fake-test-reference'})()
+        return type(str('Description'), (object,), {'spatialReference': 'fake-test-reference'})()
     def CreateFeatureclass_management(self, folder, name, shape, **kwargs):
         target = os.path.join(folder, name)
         self.tables[target] = []
@@ -264,7 +277,7 @@ class MXDArcPy(FakeArcPy):
     def persist(self, target):
         if os.path.isdir(os.path.dirname(target)):
             with io.open(target + '.test.json', 'w', encoding='utf-8') as handle:
-                handle.write(json.dumps({'rows': self.tables[target], 'fields': [(f.name, f.type) for f in self.schemas.get(target, [])]}))
+                handle.write(string_type(json.dumps({'rows': self.tables[target], 'fields': [(f.name, f.type) for f in self.schemas.get(target, [])]})))
     def restore(self, target):
         if target not in self.tables:
             with io.open(target + '.test.json', encoding='utf-8') as handle:

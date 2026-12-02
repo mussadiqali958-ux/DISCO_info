@@ -19,7 +19,7 @@ except ImportError:
     import tkinter as tk
     from tkinter import ttk, filedialog as dialogs, messagebox as messages
     import queue
-from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids
+from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids, string_type
 from hierarchy_import import import_workbook
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -41,7 +41,7 @@ def load_json(path, fallback):
 
 def save_json(path, value):
     with io.open(path, 'w', encoding='utf-8') as handle:
-        handle.write(json.dumps(value, ensure_ascii=True, indent=2))
+        handle.write(string_type(json.dumps(value, ensure_ascii=True, indent=2)))
 
 
 class Application(object):
@@ -79,10 +79,10 @@ class Application(object):
 
     def callback_error(self, exception_type, exception, tb):
         details = ''.join(traceback.format_exception(exception_type, exception, tb))
-        self.status.set('Interface error: ' + str(exception))
+        self.status.set('Interface error: ' + string_type(exception))
         self.log_message(details)
         self.tabs.select(2)
-        messages.showerror('Interface error', str(exception) + '\n\nDetails were saved in the operation log.')
+        messages.showerror('Interface error', string_type(exception) + '\n\nDetails were saved in the operation log.')
 
     def button(self, parent, text, command, **options):
         button = ttk.Button(parent, text=text, command=command, **options)
@@ -120,7 +120,7 @@ class Application(object):
         heading = ttk.Frame(outer)
         heading.pack(fill='x')
         ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
-        ttk.Label(heading, text='Pilot 0.1.1').pack(side='right')
+        ttk.Label(heading, text='Pilot 0.1.2').pack(side='right')
         connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
         connection.pack(fill='x', pady=6)
         for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
@@ -201,7 +201,7 @@ class Application(object):
         log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.1 ready. Select a source, then load feeders or add IDs directly.')
+        self.log_message('Pilot 0.1.2 ready. Select a source, then load feeders or add IDs directly.')
         self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
@@ -302,7 +302,7 @@ class Application(object):
             self.log_message('Imported {0} hierarchy reference entries locally.'.format(len(rows)))
             messages.showinfo('Hierarchy imported', 'Imported {0} feeder reference entries. Load live feeders or select them again.'.format(len(rows)))
         except Exception as error:
-            messages.showerror('Hierarchy import failed', str(error))
+            messages.showerror('Hierarchy import failed', string_type(error))
 
     def connect(self):
         if not self.source.get().strip():
@@ -362,7 +362,7 @@ class Application(object):
         try:
             values = feeder_ids(self.manual_ids.get().split(','))
         except ValueError as error:
-            messages.showerror('Feeder IDs', str(error))
+            messages.showerror('Feeder IDs', string_type(error))
             return
         lookup = dict((r['id'], r) for r in self.catalog)
         self.add_rows([lookup.get(i, {'id': i, 'codes': [], 'names': [], 'mapping': 'Manual ID'}) for i in values])
@@ -454,7 +454,7 @@ class Application(object):
             self.process = subprocess.Popen([executable, os.path.join(BASE, 'worker.py'), os.path.join(job, 'request.json'), self.result_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
         except Exception as error:
             self.process = None
-            messages.showerror('Start failed', str(error))
+            messages.showerror('Start failed', string_type(error))
             return
         self.status.set('Starting ' + action + '...')
         self.progress.start(12)
@@ -573,6 +573,6 @@ if __name__ == '__main__':
     except Exception:
         details = traceback.format_exc()
         with io.open(os.path.join(STATE, 'startup_error.txt'), 'w', encoding='utf-8') as handle:
-            handle.write(details)
+            handle.write(string_type(details))
         messages.showerror('DISCO could not start', details)
         root.destroy()

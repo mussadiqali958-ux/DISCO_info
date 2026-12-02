@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.1
+# DISCO Pilot 0.1.2
 
 A local Windows application for FESCO live feeder selection, fetching and shapefile export. The interface runs outside ArcMap using the Python and licence installed with ArcGIS Desktop 10.8.
 
@@ -49,7 +49,7 @@ This version implements selection, hierarchy filtering, live fetching, preview, 
 
 Run `python -m unittest discover -s tests -v`. The suite includes actual Tk interface tests when a display is available and skips them on headless runs. GUI tests invoke the load, fetch and export buttons, launch worker subprocesses with a test-only ArcPy adapter, inspect previews and verify the resulting ZIP manifest. They cover 800x550 windows, multiple Tk scale values, mouse-wheel page scrolling, direct ID fetch, visible worker failures and pythonw launcher handling. Worker tests also cover embedded MXD connections, repeated IDs, empty results and source filters.
 
-The 22-test suite passed under a virtual display in the build environment. Simulated ArcPy records exercise workflow integration. The Windows launcher, actual ArcGIS geometry conversion and VPN-backed live server require validation on the user's PC.
+The 24-test suite passed under a virtual display using an actual CPython 2.7.18 runtime, and also passed under Python 3. Regression checks cover both GUI and worker JSON writers with ASCII settings and Unicode records. Simulated ArcPy records exercise workflow integration. The Windows launcher, actual ArcGIS geometry conversion and VPN-backed live server require validation on the user's PC.
 
 Official references
 

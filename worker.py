@@ -10,12 +10,12 @@ import tempfile
 import traceback
 import uuid
 import zipfile
-from model import LAYERS, feeder_ids, clean
+from model import LAYERS, feeder_ids, clean, string_type
 
 
 def write_json(path, value):
     with io.open(path, 'w', encoding='utf-8') as handle:
-        handle.write(json.dumps(value, ensure_ascii=True, indent=2))
+        handle.write(string_type(json.dumps(value, ensure_ascii=True, indent=2)))
 
 
 def now():
@@ -139,7 +139,7 @@ def fetch_from_mxd(arcpy, request, job):
         raise ValueError('Missing selected layers in the MXD: ' + ', '.join(missing))
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
     geodatabase = os.path.join(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.1', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.2', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'engine': 'MXD embedded live layers',
                 'note': 'Layers are read in sequence through the saved MXD connection.'}
@@ -243,7 +243,7 @@ def catalog(arcpy, request):
                     item['names'].add(clean(row[1]))
             available.append(key)
         except Exception as error:
-            warnings.append(label + ': ' + str(error))
+            warnings.append(label + ': ' + string_type(error))
     if not available:
         raise RuntimeError('No network views could be read. Check VPN, internet, saved connection and ArcGIS licence.\n' + '\n'.join(warnings))
     for item in feeders.values():
@@ -269,7 +269,7 @@ def fetch(arcpy, request, job):
     db = arcpy.ArcSDESQLExecute(connection)
     geodatabase = os.path.join(job, 'snapshot.gdb')
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.1', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.2', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'note': 'Each layer is fetched separately. This is not a transactionally consistent database snapshot.'}
     where = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
@@ -413,11 +413,12 @@ def main():
             raise ValueError('Unknown operation.')
         write_json(result_path, {'ok': True, 'data': value})
     except Exception as error:
+        original_traceback = traceback.format_exc()
         try:
             details = arcpy.GetMessages(2)
         except Exception:
             details = ''
-        write_json(result_path, {'ok': False, 'error': str(error), 'details': details, 'traceback': traceback.format_exc()})
+        write_json(result_path, {'ok': False, 'error': string_type(error), 'details': details, 'traceback': original_traceback})
         return 1
     return 0
 

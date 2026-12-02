@@ -1,5 +1,12 @@
 # Changes
 
+## 0.1.2
+
+- Fixed Python 2.7 Unicode text writes for settings, job requests, worker results and export manifests.
+- Fixed startup error text writes and preserved the original worker traceback when ArcPy initialisation fails.
+- Added regressions for ASCII settings and Unicode records.
+- Ran all 24 tests under CPython 2.7.18 and Python 3, including the simulated GUI/worker/export flow.
+
 ## 0.1.1
 
 - Fixed off-screen controls with a persistent Fetch/Export bar and scrollable selection and preview pages.
