@@ -223,6 +223,9 @@ class Application(object):
         window = canvas.create_window((0, 0), window=inner, anchor='nw')
         inner.bind('<Configure>', lambda event: canvas.configure(scrollregion=canvas.bbox('all')))
         canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
+        canvas.bind('<MouseWheel>', self.mouse_scroll)
+        canvas.bind('<Button-4>', self.mouse_scroll)
+        canvas.bind('<Button-5>', self.mouse_scroll)
         self.page_canvases[str(page)] = canvas
         return inner
 
@@ -237,6 +240,7 @@ class Application(object):
         canvas = self.page_canvases.get(self.tabs.select())
         if canvas and canvas.bbox('all') and canvas.bbox('all')[3] > canvas.winfo_height():
             canvas.yview_scroll(direction * 3, 'units')
+            return 'break'
 
     def schedule_search(self, event=None):
         if self.search_timer:

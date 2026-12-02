@@ -63,9 +63,12 @@ class GUIWorkflowTests(unittest.TestCase):
             canvas.yview_moveto(0)
             self.root.update()
             before = canvas.yview()[0]
-            canvas.event_generate('<MouseWheel>', delta=-120)
+            self.root.lift()
+            self.root.focus_force()
             self.root.update()
-            self.assertGreater(canvas.yview()[0], before)
+            canvas.event_generate('<MouseWheel>', delta=-120, x=10, y=10, when='now')
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], before, 'scale={0}, bbox={1}, viewport={2}, view={3}'.format(scale, canvas.bbox('all'), canvas.winfo_height(), canvas.yview()))
     def test_button_to_subprocess_fetch_preview_export_workflow(self):
         self.instance.load_button.invoke()
         self.assertTrue(self.instance.status.get().startswith('Starting'))
