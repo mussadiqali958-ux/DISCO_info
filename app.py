@@ -120,7 +120,7 @@ class Application(object):
         heading = ttk.Frame(outer)
         heading.pack(fill='x')
         ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
-        ttk.Label(heading, text='Pilot 0.1.3').pack(side='right')
+        ttk.Label(heading, text='Pilot 0.1.4').pack(side='right')
         connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
         connection.pack(fill='x', pady=6)
         for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
@@ -201,7 +201,7 @@ class Application(object):
         log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.3 ready. Select a source, then load feeders or add IDs directly.')
+        self.log_message('Pilot 0.1.4 ready. Select a source, then load feeders or add IDs directly.')
         self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
@@ -491,7 +491,7 @@ class Application(object):
             self.progress.stop()
             for control in self.busy_controls:
                 control.state(['!disabled'])
-            response = load_json(self.result_path, {'ok': False, 'error': 'Operation stopped before completion. See the operation log.'})
+            response = load_json(self.result_path, {'ok': False, 'error': 'Worker stopped before producing a result (exit code {0}). See the operation log.'.format(code)})
             if response.get('ok') and code == 0:
                 self.finished(self.request['action'], response['data'])
             else:

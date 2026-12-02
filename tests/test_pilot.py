@@ -248,6 +248,7 @@ class MXDArcPy(FakeArcPy):
     def __init__(self):
         FakeArcPy.__init__(self, [])
         self.layers = []
+        self.registered = {}
         self.schemas = {}
         self.mapping = self
         self.env = type(str('Environment'), (object,), {})()
@@ -263,8 +264,18 @@ class MXDArcPy(FakeArcPy):
         return self.layers
     def SelectLayerByAttribute_management(self, layer, action, *args):
         layer.selected = False
+    def source_fields(self):
+        result = [Field('FeederID', 'OID'), Field('FeederCode'), Field('FeederName')]
+        for field in result:
+            field.length = 150
+        return result
+    def MakeFeatureLayer_management(self, layer, name):
+        self.registered[name] = layer
+        return Result(name)
+    def Delete_management(self, name):
+        self.registered.pop(name, None)
     def Describe(self, layer):
-        return type(str('Description'), (object,), {'spatialReference': 'fake-test-reference'})()
+        return type(str('Description'), (object,), {'spatialReference': 'fake-test-reference', 'fields': self.source_fields()})()
     def CreateFeatureclass_management(self, folder, name, shape, **kwargs):
         target = os.path.join(folder, name)
         self.tables[target] = []
@@ -286,14 +297,16 @@ class MXDArcPy(FakeArcPy):
             self.schemas[target] = [Field(name, kind) for name, kind in data['fields']]
     def ListFields(self, target):
         if isinstance(target, LiveLayer):
-            result = [Field('FeederID', 'OID'), Field('FeederCode'), Field('FeederName')]
-            for field in result:
-                field.length = 150
-            return result
+            raise IOError(target.name + ' does not exist')
+        if target in self.registered:
+            return self.source_fields()
         self.restore(target)
         return self.schemas[target]
     def SearchCursor(self, target, columns):
         if isinstance(target, LiveLayer):
+            raise IOError(target.name + ' must be registered for geoprocessing')
+        if target in self.registered:
+            target = self.registered[target]
             rows = target.rows
             if target.definitionQuery:
                 ids = [int(v) for v in target.definitionQuery.split('(')[1].rstrip(')').split(',')]
@@ -350,6 +363,31 @@ class MXDWorkflowTests(unittest.TestCase):
         data = worker.catalog(self.fake, {'source': self.path})
         self.assertEqual(len(data['warnings']), 1)
         self.assertIn('disconnected', data['warnings'][0])
+
+    def test_mapping_object_field_lookup_failure_is_reproduced(self):
+        with self.assertRaises(IOError):
+            self.fake.ListFields(self.fake.layers[0])
+        data = worker.catalog(self.fake, {'source': self.path})
+        self.assertEqual(len(data['feeders']), 2)
+        self.assertEqual(self.fake.registered, {})
+
+    def test_registered_layer_is_released_when_metadata_fails(self):
+        class BadMetadata(MXDArcPy):
+            def Describe(self, layer):
+                value = MXDArcPy.Describe(self, layer)
+                value.fields = [Field('Bad', 'Unsupported')]
+                return value
+        fake = BadMetadata()
+        job = os.path.join(self.directory, 'fetch')
+        os.mkdir(job)
+        with self.assertRaises(ValueError):
+            worker.fetch(fake, {'source': self.path, 'ids': [18], 'layers': ['ht_poles'], 'selection': {}}, job)
+        self.assertEqual(fake.registered, {})
+
+    def test_featureclass_description_fields_fallback(self):
+        description = type(str('LayerDescription'), (object,), {})()
+        description.featureClass = self.fake.Describe(self.fake.layers[0])
+        self.assertEqual([field.name for field in worker.described_fields(description)], ['FeederID', 'FeederCode', 'FeederName'])
 
 
 class LayerCombinationTests(unittest.TestCase):

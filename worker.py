@@ -1,5 +1,6 @@
 from __future__ import print_function, unicode_literals
 import collections
+from contextlib import contextmanager
 import datetime
 import io
 import json
@@ -90,6 +91,25 @@ def prepare_mxd_layer(arcpy, layer, expression):
     arcpy.SelectLayerByAttribute_management(layer, 'CLEAR_SELECTION')
 
 
+@contextmanager
+def registered_mxd_layer(arcpy, layer, expression):
+    prepare_mxd_layer(arcpy, layer, expression)
+    name = 'disco_' + uuid.uuid4().hex
+    arcpy.MakeFeatureLayer_management(layer, name)
+    try:
+        yield name
+    finally:
+        arcpy.Delete_management(name)
+
+
+def described_fields(description):
+    if hasattr(description, 'fields'):
+        return list(description.fields)
+    if hasattr(description, 'featureClass') and hasattr(description.featureClass, 'fields'):
+        return list(description.featureClass.fields)
+    raise ValueError('The source layer did not expose field metadata through Describe.')
+
+
 def catalog_from_mxd(arcpy, request):
     document, layers = mxd_layers(arcpy, request['source'])
     feeders = {}
@@ -102,20 +122,20 @@ def catalog_from_mxd(arcpy, request):
         status('Reading live MXD layer: ' + label)
         try:
             layer = layers[key]
-            prepare_mxd_layer(arcpy, layer, '')
-            names = set(field.name for field in arcpy.ListFields(layer))
-            fields = ['FeederID']
-            fields.extend(name for name in ('FeederCode', 'FeederName', 'Feeder') if name in names)
-            with arcpy.da.SearchCursor(layer, fields) as cursor:
-                for row in cursor:
-                    if row[0] is None:
-                        continue
-                    identity = int(row[0])
-                    item = feeders.setdefault(identity, {'id': identity, 'codes': set(), 'names': set()})
-                    for name, value in zip(fields[1:], row[1:]):
-                        target = 'codes' if name == 'FeederCode' else 'names'
-                        if clean(value):
-                            item[target].add(clean(value))
+            with registered_mxd_layer(arcpy, layer, '') as source:
+                names = set(field.name for field in described_fields(arcpy.Describe(source)))
+                fields = ['FeederID']
+                fields.extend(name for name in ('FeederCode', 'FeederName', 'Feeder') if name in names)
+                with arcpy.da.SearchCursor(source, fields) as cursor:
+                    for row in cursor:
+                        if row[0] is None:
+                            continue
+                        identity = int(row[0])
+                        item = feeders.setdefault(identity, {'id': identity, 'codes': set(), 'names': set()})
+                        for name, value in zip(fields[1:], row[1:]):
+                            target = 'codes' if name == 'FeederCode' else 'names'
+                            if clean(value):
+                                item[target].add(clean(value))
             available.append(key)
         except Exception as error:
             warnings.append(label + ': ' + clean(error))
@@ -139,7 +159,7 @@ def fetch_from_mxd(arcpy, request, job):
         raise ValueError('Missing selected layers in the MXD: ' + ', '.join(missing))
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
     geodatabase = os.path.join(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.3', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.4', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'engine': 'MXD embedded live layers',
                 'note': 'Layers are read in sequence through the saved MXD connection.'}
@@ -150,67 +170,67 @@ def fetch_from_mxd(arcpy, request, job):
         status('Fetching live MXD layer: ' + label)
         started = now()
         layer = layers[key]
-        prepare_mxd_layer(arcpy, layer, expression)
-        description = arcpy.Describe(layer)
-        arcpy.CreateFeatureclass_management(geodatabase, key, geometry_type,
-                                           has_m='ENABLED' if getattr(description, 'hasM', False) else 'DISABLED',
-                                           has_z='ENABLED' if getattr(description, 'hasZ', False) else 'DISABLED',
-                                           spatial_reference=description.spatialReference)
-        target = os.path.join(geodatabase, key)
-        fields = [f for f in arcpy.ListFields(layer) if f.type not in ('Geometry', 'Blob', 'Raster')]
-        source_fields = []
-        target_fields = []
-        used = set(f.name.lower() for f in arcpy.ListFields(target))
-        field_mapping = []
-        for field in fields:
-            if field.type not in types:
-                raise ValueError('Unsupported field type: ' + field.name + ' (' + field.type + ')')
-            target_name = field.name
-            while target_name.lower() in used:
-                target_name = 'Source_' + target_name
-            used.add(target_name.lower())
-            options = {'field_is_nullable': 'NULLABLE'}
-            if field.type == 'String':
-                options['field_length'] = max(1, field.length)
-            arcpy.AddField_management(target, target_name, types[field.type], **options)
-            source_fields.append(field.name)
-            target_fields.append(target_name)
-            field_mapping.append({'source': field.name, 'snapshot': target_name})
-        if 'FeederID' not in source_fields:
-            raise ValueError('FeederID is missing from ' + label)
-        feeder_index = source_fields.index('FeederID')
-        expected = collections.Counter()
-        sample = []
-        total = 0
-        # Stream each record independently so a nonunique query-layer OID cannot
-        # collapse repeated pole, transformer or conductor association records.
-        with arcpy.da.SearchCursor(layer, source_fields + ['SHAPE@']) as source_cursor:
-            with arcpy.da.InsertCursor(target, target_fields + ['SHAPE@']) as destination_cursor:
-                for row in source_cursor:
-                    identity = int(row[feeder_index])
-                    if identity not in ids:
-                        raise RuntimeError('The source returned a feeder outside the requested selection.')
-                    destination_cursor.insertRow(row)
-                    expected[identity] += 1
-                    total += 1
-                    if len(sample) < 50:
-                        sample.append([serialize(value) for value in row[:-1]])
-                    if total % 10000 == 0:
-                        status(label + ': ' + str(total) + ' records fetched')
-        copied = int(arcpy.GetCount_management(target).getOutput(0))
-        if copied != total:
-            raise RuntimeError('Stored row count does not match the fetched records for ' + label)
-        actual = collections.Counter()
-        with arcpy.da.SearchCursor(target, [target_fields[feeder_index]]) as cursor:
-            for row in cursor:
-                actual[int(row[0])] += 1
-        if actual != expected:
-            raise RuntimeError('Stored per-feeder counts differ from fetched records for ' + label)
-        manifest['layers'].append({'key': key, 'label': label, 'rows': total,
-                                   'counts': dict((str(i), expected.get(i, 0)) for i in ids),
-                                   'started_at': started, 'finished_at': now(),
-                                   'fields': target_fields, 'sample': sample,
-                                   'source_field_mapping': field_mapping})
+        with registered_mxd_layer(arcpy, layer, expression) as source:
+            description = arcpy.Describe(source)
+            arcpy.CreateFeatureclass_management(geodatabase, key, geometry_type,
+                                               has_m='ENABLED' if getattr(description, 'hasM', False) else 'DISABLED',
+                                               has_z='ENABLED' if getattr(description, 'hasZ', False) else 'DISABLED',
+                                               spatial_reference=description.spatialReference)
+            target = os.path.join(geodatabase, key)
+            fields = [f for f in described_fields(description) if f.type not in ('Geometry', 'Blob', 'Raster')]
+            source_fields = []
+            target_fields = []
+            used = set(f.name.lower() for f in arcpy.ListFields(target))
+            field_mapping = []
+            for field in fields:
+                if field.type not in types:
+                    raise ValueError('Unsupported field type: ' + field.name + ' (' + field.type + ')')
+                target_name = field.name
+                while target_name.lower() in used:
+                    target_name = 'Source_' + target_name
+                used.add(target_name.lower())
+                options = {'field_is_nullable': 'NULLABLE'}
+                if field.type == 'String':
+                    options['field_length'] = max(1, field.length)
+                arcpy.AddField_management(target, target_name, types[field.type], **options)
+                source_fields.append(field.name)
+                target_fields.append(target_name)
+                field_mapping.append({'source': field.name, 'snapshot': target_name})
+            if 'FeederID' not in source_fields:
+                raise ValueError('FeederID is missing from ' + label)
+            feeder_index = source_fields.index('FeederID')
+            expected = collections.Counter()
+            sample = []
+            total = 0
+            # Stream each record independently so a nonunique query-layer OID cannot
+            # collapse repeated pole, transformer or conductor association records.
+            with arcpy.da.SearchCursor(source, source_fields + ['SHAPE@']) as source_cursor:
+                with arcpy.da.InsertCursor(target, target_fields + ['SHAPE@']) as destination_cursor:
+                    for row in source_cursor:
+                        identity = int(row[feeder_index])
+                        if identity not in ids:
+                            raise RuntimeError('The source returned a feeder outside the requested selection.')
+                        destination_cursor.insertRow(row)
+                        expected[identity] += 1
+                        total += 1
+                        if len(sample) < 50:
+                            sample.append([serialize(value) for value in row[:-1]])
+                        if total % 10000 == 0:
+                            status(label + ': ' + str(total) + ' records fetched')
+            copied = int(arcpy.GetCount_management(target).getOutput(0))
+            if copied != total:
+                raise RuntimeError('Stored row count does not match the fetched records for ' + label)
+            actual = collections.Counter()
+            with arcpy.da.SearchCursor(target, [target_fields[feeder_index]]) as cursor:
+                for row in cursor:
+                    actual[int(row[0])] += 1
+            if actual != expected:
+                raise RuntimeError('Stored per-feeder counts differ from fetched records for ' + label)
+            manifest['layers'].append({'key': key, 'label': label, 'rows': total,
+                                       'counts': dict((str(i), expected.get(i, 0)) for i in ids),
+                                       'started_at': started, 'finished_at': now(),
+                                       'fields': target_fields, 'sample': sample,
+                                       'source_field_mapping': field_mapping})
     manifest['finished_at'] = now()
     write_json(os.path.join(job, 'manifest.json'), manifest)
     return {'snapshot': job, 'manifest': manifest}
@@ -269,7 +289,7 @@ def fetch(arcpy, request, job):
     db = arcpy.ArcSDESQLExecute(connection)
     geodatabase = os.path.join(job, 'snapshot.gdb')
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.3', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.4', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'note': 'Each layer is fetched separately. This is not a transactionally consistent database snapshot.'}
     where = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
