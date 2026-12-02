@@ -120,7 +120,7 @@ class Application(object):
         heading = ttk.Frame(outer)
         heading.pack(fill='x')
         ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
-        ttk.Label(heading, text='Pilot 0.1.2').pack(side='right')
+        ttk.Label(heading, text='Pilot 0.1.3').pack(side='right')
         connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
         connection.pack(fill='x', pady=6)
         for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
@@ -201,7 +201,7 @@ class Application(object):
         log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.2 ready. Select a source, then load feeders or add IDs directly.')
+        self.log_message('Pilot 0.1.3 ready. Select a source, then load feeders or add IDs directly.')
         self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
@@ -449,11 +449,16 @@ class Application(object):
         executable = sys.executable
         if os.path.basename(executable).lower() == 'pythonw.exe':
             executable = os.path.join(os.path.dirname(executable), 'python.exe')
-        options['env'] = dict(os.environ, PYTHONIOENCODING='utf-8')
+        # Inherit the native environment. Python 2.7's Windows CreateProcess
+        # rejects Unicode keys/values in an explicitly supplied env dictionary.
         try:
-            self.process = subprocess.Popen([executable, os.path.join(BASE, 'worker.py'), os.path.join(job, 'request.json'), self.result_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+            self.process = subprocess.Popen([executable, os.path.join(BASE, 'worker.py'), os.path.join(job, 'request.json'), self.result_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+            self.process.stdin.close()
         except Exception as error:
             self.process = None
+            self.status.set('Start failed: ' + string_type(error))
+            self.log_message('Worker could not start: ' + string_type(error))
+            self.tabs.select(2)
             messages.showerror('Start failed', string_type(error))
             return
         self.status.set('Starting ' + action + '...')

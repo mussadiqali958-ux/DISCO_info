@@ -1,0 +1,47 @@
+name: Windows Python 2.7 pilot tests
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows-python27:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Windows Python 2.7.18 x86
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'python-2.7.18.msi'
+          $target = Join-Path $env:RUNNER_TEMP 'disco-python27'
+          $log = Join-Path $env:RUNNER_TEMP 'python27-install.log'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/2.7.18/python-2.7.18.msi' -OutFile $installer
+          $arguments = "/i `"$installer`" /qn TARGETDIR=`"$target`" ALLUSERS=0 /l*v `"$log`""
+          $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) {
+            Get-Content $log -Tail 60
+            throw "Python installation failed with exit code $($process.ExitCode)"
+          }
+          & "$target\python.exe" -c "import sys, Tkinter; print(sys.version); print(sys.platform)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run native Windows console tests
+        shell: powershell
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP 'disco-python27\python.exe'
+          & $python -m unittest discover -s tests -v *> console-tests.log
+          $code = $LASTEXITCODE
+          Get-Content console-tests.log -Tail 65
+          if ($code -ne 0) { exit $code }
+      - name: Run native Windows pythonw tests
+        shell: powershell
+        run: |
+          $pythonw = Join-Path $env:RUNNER_TEMP 'disco-python27\pythonw.exe'
+          $script = Join-Path $env:GITHUB_WORKSPACE 'tests\run_windows_gui.py'
+          $log = Join-Path $env:RUNNER_TEMP 'pythonw-tests.log'
+          $result = Join-Path $env:RUNNER_TEMP 'pythonw-result.json'
+          $arguments = "`"$script`" `"$log`" `"$result`""
+          $process = Start-Process $pythonw -ArgumentList $arguments -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log -Tail 65 }
+          if (-not (Test-Path $result)) { throw 'pythonw did not produce a test result' }
+          Get-Content $result
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }

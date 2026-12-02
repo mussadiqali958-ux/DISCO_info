@@ -136,6 +136,49 @@ class GUIWorkflowTests(unittest.TestCase):
             self.app_module.sys.executable = executable
             self.app_module.subprocess.Popen = popen
 
+    def test_windows_launch_inherits_environment_for_every_action(self):
+        original_popen = self.app_module.subprocess.Popen
+        original_name = os.name
+        captured = []
+        def capture(command, **options):
+            captured.append(options)
+            raise OSError('Test capture stops before Windows API invocation')
+        self.app_module.subprocess.Popen = capture
+        os.name = 'nt'
+        try:
+            for action in ('catalog', 'fetch', 'export'):
+                self.instance.start(action, {})
+            self.assertEqual(len(captured), 3)
+            for options in captured:
+                self.assertNotIn('env', options)
+                self.assertEqual(options['creationflags'], 0x08000000)
+                self.assertEqual(options['stdin'], self.app_module.subprocess.PIPE)
+                self.assertEqual(options['stdout'], self.app_module.subprocess.PIPE)
+                self.assertEqual(options['stderr'], self.app_module.subprocess.STDOUT)
+            self.assertIn('Start failed', self.instance.status.get())
+        finally:
+            self.app_module.subprocess.Popen = original_popen
+            os.name = original_name
+
+    def test_selection_change_requires_a_new_fetch(self):
+        self.instance.manual_ids.insert(0, '18')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertIsNotNone(self.instance.snapshot)
+        self.instance.layer_vars['ht_lines'].set(False)
+        self.instance.export_button.invoke()
+        self.assertTrue(any('Selection changed' in item[1] for item in self.notifications))
+
+    def test_export_without_fetch_and_empty_layer_selection(self):
+        self.instance.export_button.invoke()
+        self.assertTrue(any('Fetch required' in item[1] for item in self.notifications))
+        self.instance.manual_ids.insert(0, '18')
+        for variable in self.instance.layer_vars.values():
+            variable.set(False)
+        self.instance.fetch_button.invoke()
+        self.assertIsNone(self.instance.process)
+        self.assertTrue(any('Selection' in item[1] for item in self.notifications))
+
     def test_callback_failure_is_reported(self):
         try:
             raise ValueError('Example callback failure')

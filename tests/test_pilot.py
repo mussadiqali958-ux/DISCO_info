@@ -352,5 +352,36 @@ class MXDWorkflowTests(unittest.TestCase):
         self.assertIn('disconnected', data['warnings'][0])
 
 
+class LayerCombinationTests(unittest.TestCase):
+    def test_all_nonempty_layer_sets_for_single_multiple_and_empty_feeders(self):
+        directory = tempfile.mkdtemp()
+        completed = 0
+        try:
+            path = os.path.join(directory, 'FESCO.mxd')
+            open(path, 'w').close()
+            for mask in range(1, 128):
+                keys = [layer[0] for index, layer in enumerate(worker.LAYERS) if mask & (1 << index)]
+                for ids, expected in (([18], 2), ([18, 20], 3), ([999], 0)):
+                    case = os.path.join(directory, str(completed))
+                    fetch_job = os.path.join(case, 'fetch')
+                    export_job = os.path.join(case, 'export')
+                    os.makedirs(fetch_job)
+                    os.makedirs(export_job)
+                    fake = MXDArcPy()
+                    data = worker.fetch(fake, {'source': path, 'ids': ids, 'layers': keys, 'selection': {}}, fetch_job)
+                    self.assertEqual([entry['key'] for entry in data['manifest']['layers']], keys)
+                    self.assertTrue(all(entry['rows'] == expected for entry in data['manifest']['layers']))
+                    output = os.path.join(case, 'selection.zip')
+                    worker.export(fake, {'snapshot': data['snapshot'], 'output': output}, export_job)
+                    with zipfile.ZipFile(output) as archive:
+                        names = sorted(name for name in archive.namelist() if name.endswith('.shp'))
+                        self.assertEqual(names, sorted(key + '.shp' for key in keys))
+                    completed += 1
+                    shutil.rmtree(case)
+            self.assertEqual(completed, 381)
+        finally:
+            shutil.rmtree(directory)
+
+
 if __name__ == '__main__':
     unittest.main()

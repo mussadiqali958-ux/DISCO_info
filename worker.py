@@ -139,7 +139,7 @@ def fetch_from_mxd(arcpy, request, job):
         raise ValueError('Missing selected layers in the MXD: ' + ', '.join(missing))
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
     geodatabase = os.path.join(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.2', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.3', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'engine': 'MXD embedded live layers',
                 'note': 'Layers are read in sequence through the saved MXD connection.'}
@@ -269,7 +269,7 @@ def fetch(arcpy, request, job):
     db = arcpy.ArcSDESQLExecute(connection)
     geodatabase = os.path.join(job, 'snapshot.gdb')
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.2', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.3', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'note': 'Each layer is fetched separately. This is not a transactionally consistent database snapshot.'}
     where = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
