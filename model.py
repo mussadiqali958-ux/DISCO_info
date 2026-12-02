@@ -42,7 +42,10 @@ def feeder_ids(values):
 
 def build_catalog(live_rows, hierarchy):
     by_code = {}
+    by_id = {}
     for row in hierarchy:
+        if row.get('id'):
+            by_id.setdefault(clean(row['id']), []).append(row)
         if row.get('code'):
             by_code.setdefault(clean(row['code']).lower(), []).append(row)
     result = []
@@ -56,7 +59,7 @@ def build_catalog(live_rows, hierarchy):
             candidates.extend(by_code.get(code.lower(), []))
         # The workbook serial column is deliberately excluded from ID matching.
         if not candidates:
-            candidates = [r for r in hierarchy if clean(r.get('id')) == str(item['id'])]
+            candidates = by_id.get(str(item['id']), [])
         full = [r for r in candidates if all(r.get(k) for k in HIERARCHY)]
         preferred = [r for r in full if r.get('source') == 'FID']
         full = preferred or full

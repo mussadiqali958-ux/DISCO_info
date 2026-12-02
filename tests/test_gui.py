@@ -1,0 +1,143 @@
+from __future__ import unicode_literals
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY') or os.name == 'nt', 'A display is required for GUI tests')
+class GUIWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        import app
+        self.app_module = app
+        self.directory = tempfile.mkdtemp()
+        self.old_state = app.STATE
+        app.STATE = self.directory
+        self.old_pythonpath = os.environ.get('PYTHONPATH')
+        os.environ['PYTHONPATH'] = os.path.join(os.path.dirname(__file__), 'fakes') + os.pathsep + os.path.dirname(os.path.dirname(__file__))
+        self.notifications = []
+        self.dialog_functions = {}
+        for name in ('showinfo', 'showwarning', 'showerror'):
+            self.dialog_functions[name] = getattr(app.messages, name)
+            setattr(app.messages, name, lambda title, text, n=name: self.notifications.append((n, title, text)))
+        self.root = app.tk.Tk()
+        self.instance = app.Application(self.root)
+        self.path = os.path.join(self.directory, 'FESCO.mxd')
+        open(self.path, 'w').close()
+        self.instance.source.set(self.path)
+        self.root.update()
+    def tearDown(self):
+        if self.instance.process:
+            self.instance.process.terminate()
+            self.instance.process.wait()
+        self.instance.close()
+        self.app_module.STATE = self.old_state
+        for name, function in self.dialog_functions.items():
+            setattr(self.app_module.messages, name, function)
+        if self.old_pythonpath is None:
+            os.environ.pop('PYTHONPATH', None)
+        else:
+            os.environ['PYTHONPATH'] = self.old_pythonpath
+        shutil.rmtree(self.directory)
+    def wait_for_worker(self):
+        deadline = time.time() + 15
+        while self.instance.process and time.time() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        self.root.update()
+        self.assertIsNone(self.instance.process, 'Worker did not finish')
+    def test_fixed_controls_and_page_scroll_at_small_high_dpi_size(self):
+        for scale in (1.0, 1.5, 2.0):
+            self.root.tk.call('tk', 'scaling', scale)
+            self.root.geometry('800x550')
+            self.root.update()
+            for button in (self.instance.fetch_button, self.instance.export_button):
+                self.assertTrue(button.winfo_ismapped())
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+            canvas = self.instance.page_canvases[self.instance.tabs.select()]
+            canvas.yview_moveto(0)
+            self.root.update()
+            before = canvas.yview()[0]
+            canvas.event_generate('<MouseWheel>', delta=-120)
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], before)
+    def test_button_to_subprocess_fetch_preview_export_workflow(self):
+        self.instance.load_button.invoke()
+        self.assertTrue(self.instance.status.get().startswith('Starting'))
+        self.wait_for_worker()
+        self.assertEqual(len(self.instance.catalog), 2)
+        self.instance.query.set('City')
+        self.instance.search_mode.set('Name')
+        self.instance.render_results()
+        self.assertEqual(len(self.instance.results.get_children()), 2)
+        self.instance.results.selection_set('18')
+        self.instance.add_selected()
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertIsNotNone(self.instance.snapshot, self.notifications)
+        self.assertEqual(len(self.instance.snapshot['manifest']['layers']), 7)
+        self.assertTrue(all(layer['rows'] == 2 for layer in self.instance.snapshot['manifest']['layers']))
+        self.instance.counts.selection_set('ht_poles')
+        self.instance.show_sample()
+        self.assertEqual(len(self.instance.sample.get_children()), 2)
+        output = os.path.join(self.directory, 'export.zip')
+        original = self.app_module.dialogs.asksaveasfilename
+        self.app_module.dialogs.asksaveasfilename = lambda **kwargs: output
+        try:
+            self.instance.export_button.invoke()
+            self.wait_for_worker()
+        finally:
+            self.app_module.dialogs.asksaveasfilename = original
+        self.assertTrue(os.path.exists(output), self.notifications)
+        with zipfile.ZipFile(output) as archive:
+            manifest = json.loads(archive.read('manifest.json').decode('utf-8'))
+            self.assertEqual(len(manifest['layers']), 7)
+    def test_id_fetch_without_loading_catalogue(self):
+        self.instance.search_mode.set('ID')
+        self.instance.query.set('18')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertIsNotNone(self.instance.snapshot, self.notifications)
+        self.assertEqual(self.instance.snapshot['manifest']['ids'], [18])
+    def test_worker_failure_is_visible_in_status_and_log(self):
+        self.instance.source.set(os.path.join(self.directory, 'missing.mxd'))
+        self.instance.manual_ids.insert(0, '18')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertTrue(self.instance.status.get().startswith('Failed:'))
+        self.assertEqual(self.instance.tabs.index(self.instance.tabs.select()), 2)
+        self.assertTrue(any(item[0] == 'showerror' for item in self.notifications))
+        self.assertIn('does not exist', self.instance.log.get('1.0', 'end'))
+
+    def test_pythonw_launcher_uses_python_exe_for_worker(self):
+        executable = self.app_module.sys.executable
+        popen = self.app_module.subprocess.Popen
+        commands = []
+        def capture(command, **options):
+            commands.append(command)
+            raise RuntimeError('Test stops before launching the process')
+        self.app_module.sys.executable = os.path.join(self.directory, 'pythonw.exe')
+        self.app_module.subprocess.Popen = capture
+        try:
+            self.instance.connect()
+            self.assertEqual(commands[0][0], os.path.join(self.directory, 'python.exe'))
+        finally:
+            self.app_module.sys.executable = executable
+            self.app_module.subprocess.Popen = popen
+
+    def test_callback_failure_is_reported(self):
+        try:
+            raise ValueError('Example callback failure')
+        except ValueError:
+            self.instance.callback_error(*sys.exc_info())
+        self.assertIn('Example callback failure', self.instance.status.get())
+        self.assertIn('Example callback failure', self.instance.log.get('1.0', 'end'))
+
+
+if __name__ == '__main__':
+    unittest.main()

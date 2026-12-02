@@ -206,5 +206,138 @@ class WorkerTests(unittest.TestCase):
             worker.fetch(FakeArcPy([]), {'source': self.connection, 'ids': [18], 'layers': ['invalid']}, job)
 
 
+class LiveLayer(object):
+    def __init__(self, name, rows):
+        self.name = name
+        self.datasetName = name
+        self.isBroken = False
+        self.definitionQuery = 'FeederID = 999'
+        self.rows = rows
+        self.selected = True
+    def supports(self, name):
+        return name == 'DEFINITIONQUERY'
+
+
+class InsertCursor(object):
+    def __init__(self, fake, target):
+        self.fake = fake
+        self.target = target
+    def __enter__(self):
+        return self
+    def insertRow(self, row):
+        self.fake.tables[self.target].append(list(row))
+    def __exit__(self, *args):
+        self.fake.persist(self.target)
+        return False
+
+
+class MXDArcPy(FakeArcPy):
+    def __init__(self):
+        FakeArcPy.__init__(self, [])
+        self.layers = []
+        self.schemas = {}
+        self.mapping = self
+        self.env = type('Environment', (object,), {})()
+        for key, label, view, shape in worker.LAYERS:
+            self.layers.append(LiveLayer('PDMS_FESCO.dbo.' + view, [(18, '001', 'City', (1, 2)), (18, '001', 'City', (1, 2)), (20, '002', 'City', (3, 4))]))
+    def ProductInfo(self):
+        return 'ArcView'
+    def GetMessages(self, severity):
+        return ''
+    def MapDocument(self, path):
+        return self
+    def ListLayers(self, document):
+        return self.layers
+    def SelectLayerByAttribute_management(self, layer, action, *args):
+        layer.selected = False
+    def Describe(self, layer):
+        return type('Description', (object,), {'spatialReference': 'fake-test-reference'})()
+    def CreateFeatureclass_management(self, folder, name, shape, **kwargs):
+        target = os.path.join(folder, name)
+        self.tables[target] = []
+        self.schemas[target] = [Field('OBJECTID', 'OID'), Field('Shape', 'Geometry')]
+        self.persist(target)
+    def AddField_management(self, target, name, field_type, **kwargs):
+        field = Field(name, {'LONG': 'Integer', 'TEXT': 'String'}.get(field_type, field_type))
+        self.schemas[target].append(field)
+        self.persist(target)
+    def persist(self, target):
+        if os.path.isdir(os.path.dirname(target)):
+            with io.open(target + '.test.json', 'w', encoding='utf-8') as handle:
+                handle.write(json.dumps({'rows': self.tables[target], 'fields': [(f.name, f.type) for f in self.schemas.get(target, [])]}))
+    def restore(self, target):
+        if target not in self.tables:
+            with io.open(target + '.test.json', encoding='utf-8') as handle:
+                data = json.load(handle)
+            self.tables[target] = data['rows']
+            self.schemas[target] = [Field(name, kind) for name, kind in data['fields']]
+    def ListFields(self, target):
+        if isinstance(target, LiveLayer):
+            result = [Field('FeederID', 'OID'), Field('FeederCode'), Field('FeederName')]
+            for field in result:
+                field.length = 150
+            return result
+        self.restore(target)
+        return self.schemas[target]
+    def SearchCursor(self, target, columns):
+        if isinstance(target, LiveLayer):
+            rows = target.rows
+            if target.definitionQuery:
+                ids = [int(v) for v in target.definitionQuery.split('(')[1].rstrip(')').split(',')]
+                rows = [r for r in rows if r[0] in ids]
+            lookup = {'FeederID': 0, 'FeederCode': 1, 'FeederName': 2, 'SHAPE@': 3}
+            return Cursor([tuple(row[lookup[name]] for name in columns) for row in rows])
+        self.restore(target)
+        fields = [f.name for f in self.schemas[target] if f.type not in ('OID', 'Geometry')] + ['SHAPE@']
+        return Cursor([tuple(row[fields.index(name)] for name in columns) for row in self.tables[target]])
+    def InsertCursor(self, target, columns):
+        return InsertCursor(self, target)
+    def GetCount_management(self, target):
+        self.restore(target)
+        return Result(len(self.tables[target]))
+    def FeatureClassToFeatureClass_conversion(self, source, staging, filename, where, mapping):
+        self.restore(source)
+        FakeArcPy.FeatureClassToFeatureClass_conversion(self, source, staging, filename, where, mapping)
+
+
+class MXDWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.path = os.path.join(self.directory, 'live.mxd')
+        open(self.path, 'w').close()
+        self.fake = MXDArcPy()
+    def tearDown(self):
+        shutil.rmtree(self.directory)
+    def test_embedded_connection_catalogue_clears_saved_filters(self):
+        data = worker.catalog(self.fake, {'source': self.path})
+        self.assertEqual(sorted(r['id'] for r in data['feeders']), [18, 20])
+        self.assertEqual(len(data['available']), 7)
+        self.assertTrue(all(layer.definitionQuery == '' and not layer.selected for layer in self.fake.layers))
+    def test_fetch_preserves_nonunique_feeder_oid_and_shared_rows(self):
+        job = os.path.join(self.directory, 'fetch')
+        os.mkdir(job)
+        data = worker.fetch(self.fake, {'source': self.path, 'ids': [18], 'layers': ['ht_poles', 'lt_lines'], 'selection': {}}, job)
+        self.assertEqual([r['rows'] for r in data['manifest']['layers']], [2, 2])
+        self.assertEqual(data['manifest']['layers'][0]['fields'][0], 'FeederID')
+        self.assertEqual(data['manifest']['layers'][0]['counts'], {'18': 2})
+        output = os.path.join(self.directory, 'result.zip')
+        export_job = os.path.join(self.directory, 'export')
+        os.mkdir(export_job)
+        worker.export(self.fake, {'snapshot': data['snapshot'], 'output': output}, export_job)
+        with zipfile.ZipFile(output) as archive:
+            self.assertIn('ht_poles.shp', archive.namelist())
+            self.assertIn('lt_lines.shp', archive.namelist())
+    def test_empty_mxd_fetch_creates_empty_schema(self):
+        job = os.path.join(self.directory, 'fetch')
+        os.mkdir(job)
+        data = worker.fetch(self.fake, {'source': self.path, 'ids': [500], 'layers': ['consumers'], 'selection': {}}, job)
+        self.assertEqual(data['manifest']['layers'][0]['rows'], 0)
+    def test_broken_layer_is_reported(self):
+        self.fake.layers[0].isBroken = True
+        data = worker.catalog(self.fake, {'source': self.path})
+        self.assertEqual(len(data['warnings']), 1)
+        self.assertIn('disconnected', data['warnings'][0])
+
+
 if __name__ == '__main__':
     unittest.main()

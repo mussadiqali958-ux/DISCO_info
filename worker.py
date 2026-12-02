@@ -61,7 +61,164 @@ def sql_rows(db, sql):
     return values
 
 
+def mxd_layers(arcpy, path):
+    if not os.path.isfile(path):
+        raise ValueError('The selected MXD file does not exist.')
+    document = arcpy.mapping.MapDocument(path)
+    found = {}
+    for layer in arcpy.mapping.ListLayers(document):
+        identities = []
+        for property_name in ('name', 'datasetName', 'dataSource'):
+            try:
+                identities.append(clean(getattr(layer, property_name)))
+            except (AttributeError, RuntimeError):
+                pass
+        for key, label, view, shape in LAYERS:
+            if key not in found and any(view.lower() in value.lower() for value in identities):
+                found[key] = layer
+    if not found:
+        raise ValueError('The MXD contains none of the seven FESCO network views. Select the original FESCO_Db.mxd.')
+    return document, found
+
+
+def prepare_mxd_layer(arcpy, layer, expression):
+    if layer.isBroken:
+        raise ValueError('This live layer is disconnected: ' + layer.name + '. Check VPN and its connection in ArcMap, or select the saved SDE connection.')
+    if not layer.supports('DEFINITIONQUERY'):
+        raise ValueError('The layer does not support feeder filtering: ' + layer.name)
+    layer.definitionQuery = expression
+    arcpy.SelectLayerByAttribute_management(layer, 'CLEAR_SELECTION')
+
+
+def catalog_from_mxd(arcpy, request):
+    document, layers = mxd_layers(arcpy, request['source'])
+    feeders = {}
+    available = []
+    warnings = []
+    for key, label, view, geometry_type in LAYERS:
+        if key not in layers:
+            warnings.append(label + ': missing from the selected MXD')
+            continue
+        status('Reading live MXD layer: ' + label)
+        try:
+            layer = layers[key]
+            prepare_mxd_layer(arcpy, layer, '')
+            names = set(field.name for field in arcpy.ListFields(layer))
+            fields = ['FeederID']
+            fields.extend(name for name in ('FeederCode', 'FeederName', 'Feeder') if name in names)
+            with arcpy.da.SearchCursor(layer, fields) as cursor:
+                for row in cursor:
+                    if row[0] is None:
+                        continue
+                    identity = int(row[0])
+                    item = feeders.setdefault(identity, {'id': identity, 'codes': set(), 'names': set()})
+                    for name, value in zip(fields[1:], row[1:]):
+                        target = 'codes' if name == 'FeederCode' else 'names'
+                        if clean(value):
+                            item[target].add(clean(value))
+            available.append(key)
+        except Exception as error:
+            warnings.append(label + ': ' + clean(error))
+    if not available:
+        raise RuntimeError('No live MXD layers could be read.\n' + '\n'.join(warnings))
+    for item in feeders.values():
+        item['codes'] = sorted(item['codes'])
+        item['names'] = sorted(item['names'])
+    return {'feeders': list(feeders.values()), 'available': available, 'warnings': warnings,
+            'fetched_at': now(), 'engine': 'MXD embedded live layers'}
+
+
+def fetch_from_mxd(arcpy, request, job):
+    ids = feeder_ids(request['ids'])
+    chosen = [layer for layer in LAYERS if layer[0] in request['layers']]
+    if not chosen or len(chosen) != len(set(request['layers'])):
+        raise ValueError('Select valid network layers.')
+    document, layers = mxd_layers(arcpy, request['source'])
+    missing = [label for key, label, view, shape in chosen if key not in layers]
+    if missing:
+        raise ValueError('Missing selected layers in the MXD: ' + ', '.join(missing))
+    arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
+    geodatabase = os.path.join(job, 'snapshot.gdb')
+    manifest = {'version': '0.1.1', 'started_at': now(), 'ids': ids, 'layers': [],
+                'feeders': request.get('feeders', []), 'selection': request['selection'],
+                'engine': 'MXD embedded live layers',
+                'note': 'Layers are read in sequence through the saved MXD connection.'}
+    expression = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
+    types = {'SmallInteger': 'SHORT', 'Integer': 'LONG', 'OID': 'LONG', 'Single': 'FLOAT',
+             'Double': 'DOUBLE', 'String': 'TEXT', 'Date': 'DATE', 'GUID': 'GUID', 'GlobalID': 'GUID'}
+    for key, label, view, geometry_type in chosen:
+        status('Fetching live MXD layer: ' + label)
+        started = now()
+        layer = layers[key]
+        prepare_mxd_layer(arcpy, layer, expression)
+        description = arcpy.Describe(layer)
+        arcpy.CreateFeatureclass_management(geodatabase, key, geometry_type,
+                                           has_m='ENABLED' if getattr(description, 'hasM', False) else 'DISABLED',
+                                           has_z='ENABLED' if getattr(description, 'hasZ', False) else 'DISABLED',
+                                           spatial_reference=description.spatialReference)
+        target = os.path.join(geodatabase, key)
+        fields = [f for f in arcpy.ListFields(layer) if f.type not in ('Geometry', 'Blob', 'Raster')]
+        source_fields = []
+        target_fields = []
+        used = set(f.name.lower() for f in arcpy.ListFields(target))
+        field_mapping = []
+        for field in fields:
+            if field.type not in types:
+                raise ValueError('Unsupported field type: ' + field.name + ' (' + field.type + ')')
+            target_name = field.name
+            while target_name.lower() in used:
+                target_name = 'Source_' + target_name
+            used.add(target_name.lower())
+            options = {'field_is_nullable': 'NULLABLE'}
+            if field.type == 'String':
+                options['field_length'] = max(1, field.length)
+            arcpy.AddField_management(target, target_name, types[field.type], **options)
+            source_fields.append(field.name)
+            target_fields.append(target_name)
+            field_mapping.append({'source': field.name, 'snapshot': target_name})
+        if 'FeederID' not in source_fields:
+            raise ValueError('FeederID is missing from ' + label)
+        feeder_index = source_fields.index('FeederID')
+        expected = collections.Counter()
+        sample = []
+        total = 0
+        # Stream each record independently so a nonunique query-layer OID cannot
+        # collapse repeated pole, transformer or conductor association records.
+        with arcpy.da.SearchCursor(layer, source_fields + ['SHAPE@']) as source_cursor:
+            with arcpy.da.InsertCursor(target, target_fields + ['SHAPE@']) as destination_cursor:
+                for row in source_cursor:
+                    identity = int(row[feeder_index])
+                    if identity not in ids:
+                        raise RuntimeError('The source returned a feeder outside the requested selection.')
+                    destination_cursor.insertRow(row)
+                    expected[identity] += 1
+                    total += 1
+                    if len(sample) < 50:
+                        sample.append([serialize(value) for value in row[:-1]])
+                    if total % 10000 == 0:
+                        status(label + ': ' + str(total) + ' records fetched')
+        copied = int(arcpy.GetCount_management(target).getOutput(0))
+        if copied != total:
+            raise RuntimeError('Stored row count does not match the fetched records for ' + label)
+        actual = collections.Counter()
+        with arcpy.da.SearchCursor(target, [target_fields[feeder_index]]) as cursor:
+            for row in cursor:
+                actual[int(row[0])] += 1
+        if actual != expected:
+            raise RuntimeError('Stored per-feeder counts differ from fetched records for ' + label)
+        manifest['layers'].append({'key': key, 'label': label, 'rows': total,
+                                   'counts': dict((str(i), expected.get(i, 0)) for i in ids),
+                                   'started_at': started, 'finished_at': now(),
+                                   'fields': target_fields, 'sample': sample,
+                                   'source_field_mapping': field_mapping})
+    manifest['finished_at'] = now()
+    write_json(os.path.join(job, 'manifest.json'), manifest)
+    return {'snapshot': job, 'manifest': manifest}
+
+
 def catalog(arcpy, request):
+    if request['source'].lower().endswith('.mxd') and not request.get('connection', '').strip():
+        return catalog_from_mxd(arcpy, request)
     connection, document = database_source(arcpy, request)
     db = arcpy.ArcSDESQLExecute(connection)
     feeders = {}
@@ -102,6 +259,8 @@ def serialize(value):
 
 
 def fetch(arcpy, request, job):
+    if request['source'].lower().endswith('.mxd') and not request.get('connection', '').strip():
+        return fetch_from_mxd(arcpy, request, job)
     ids = feeder_ids(request['ids'])
     chosen = [layer for layer in LAYERS if layer[0] in request['layers']]
     if not chosen or len(chosen) != len(set(request['layers'])):
@@ -110,7 +269,7 @@ def fetch(arcpy, request, job):
     db = arcpy.ArcSDESQLExecute(connection)
     geodatabase = os.path.join(job, 'snapshot.gdb')
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.0', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.1', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
                 'note': 'Each layer is fetched separately. This is not a transactionally consistent database snapshot.'}
     where = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'

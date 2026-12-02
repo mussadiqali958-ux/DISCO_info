@@ -1,5 +1,15 @@
 # Changes
 
+## 0.1.1
+
+- Fixed off-screen controls with a persistent Fetch/Export bar and scrollable selection and preview pages.
+- Added screen-aware sizing, responsive hierarchy controls and debounced search.
+- Added direct reads through MXD embedded live layers, including queries with repeated identifier values.
+- Added direct ID fetching before catalogue loading.
+- Switched background workers to python.exe when the GUI starts through pythonw.exe.
+- Added immediate progress, visible callback errors and automatic error-log display.
+- Added actual Tk GUI and worker-subprocess integration tests using simulated ArcPy records.
+
 ## 0.1.0
 
 - Added a Windows launcher and standalone English desktop interface.

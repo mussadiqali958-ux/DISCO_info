@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 import uuid
 try:
     import Tkinter as tk
@@ -47,8 +48,10 @@ class Application(object):
     def __init__(self, root):
         self.root = root
         root.title('DISCO Pilot | Live Network Export')
-        root.geometry('1240x860')
-        root.minsize(1000, 700)
+        width = min(1180, max(760, root.winfo_screenwidth() - 100))
+        height = min(820, max(520, root.winfo_screenheight() - 130))
+        root.geometry('{0}x{1}'.format(width, height))
+        root.minsize(760, 500)
         self.config = load_json(os.path.join(STATE, 'settings.json'), {})
         self.hierarchy = load_json(os.path.join(STATE, 'hierarchy.json.gz'), load_json(os.path.join(BASE, 'data', 'hierarchy.json.gz'), []))
         self.live_rows = []
@@ -59,6 +62,8 @@ class Application(object):
         self.available = []
         self.events = queue.Queue()
         self.busy_controls = []
+        self.page_canvases = {}
+        self.search_timer = None
         self.source = tk.StringVar(value=self.config.get('source', ''))
         self.connection = tk.StringVar(value=self.config.get('connection', ''))
         self.query = tk.StringVar()
@@ -68,8 +73,16 @@ class Application(object):
         self.status = tk.StringVar(value='Connect VPN, select your MXD or SDE file, then load live feeders.')
         self.summary = tk.StringVar(value='0 feeders selected')
         self.create_ui()
+        root.report_callback_exception = self.callback_error
         root.protocol('WM_DELETE_WINDOW', self.close)
-        root.after(150, self.poll)
+        self.poll_timer = root.after(150, self.poll)
+
+    def callback_error(self, exception_type, exception, tb):
+        details = ''.join(traceback.format_exception(exception_type, exception, tb))
+        self.status.set('Interface error: ' + str(exception))
+        self.log_message(details)
+        self.tabs.select(2)
+        messages.showerror('Interface error', str(exception) + '\n\nDetails were saved in the operation log.')
 
     def button(self, parent, text, command, **options):
         button = ttk.Button(parent, text=text, command=command, **options)
@@ -80,98 +93,165 @@ class Application(object):
         style = ttk.Style()
         if 'clam' in style.theme_names():
             style.theme_use('clam')
-        style.configure('Treeview', rowheight=25)
-        style.configure('Title.TLabel', font=('Segoe UI', 18, 'bold'))
-        outer = ttk.Frame(self.root, padding=14)
+        style.configure('Treeview', rowheight=24, font=('Segoe UI', 10))
+        style.configure('Treeview.Heading', font=('Segoe UI', 10, 'bold'))
+        style.configure('Title.TLabel', font=('Segoe UI', 17, 'bold'))
+        style.configure('Accent.TButton', font=('Segoe UI', 10, 'bold'), padding=(12, 7))
+        outer = ttk.Frame(self.root, padding=10)
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text='DISCO Live Network Export', style='Title.TLabel').pack(anchor='w')
-        connection = ttk.LabelFrame(outer, text='Server connection', padding=8)
-        connection.pack(fill='x', pady=8)
-        for row, (label, variable, kind) in enumerate([('MXD or SDE file', self.source, 'source'), ('SDE override (optional)', self.connection, 'connection')]):
-            ttk.Label(connection, text=label).grid(row=row, column=0, sticky='w', padx=5, pady=3)
-            entry = ttk.Entry(connection, textvariable=variable)
-            entry.grid(row=row, column=1, sticky='ew', padx=5)
+        # Pack the action bar first so it always receives screen space.
+        footer = ttk.Frame(outer, padding=(0, 7, 0, 0))
+        footer.pack(side='bottom', fill='x')
+        actions = ttk.Frame(footer)
+        actions.pack(fill='x')
+        self.fetch_button = self.button(actions, 'Fetch live data', self.fetch, style='Accent.TButton')
+        self.fetch_button.pack(side='left')
+        self.export_button = self.button(actions, 'Export ZIP', self.export)
+        self.export_button.pack(side='left', padx=8)
+        self.cancel_button = self.button(actions, 'Cancel operation', self.cancel)
+        self.cancel_button.pack(side='right')
+        ttk.Label(actions, textvariable=self.summary).pack(side='right', padx=10)
+        progress = ttk.Frame(footer)
+        progress.pack(fill='x', pady=(5, 0))
+        self.progress = ttk.Progressbar(progress, mode='indeterminate', length=100)
+        self.progress.pack(side='right')
+        self.status_label = ttk.Label(progress, textvariable=self.status, wraplength=800)
+        self.status_label.pack(side='left', fill='x', expand=True)
+        heading = ttk.Frame(outer)
+        heading.pack(fill='x')
+        ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
+        ttk.Label(heading, text='Pilot 0.1.1').pack(side='right')
+        connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
+        connection.pack(fill='x', pady=6)
+        for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
+            ttk.Label(connection, text=label).grid(row=row, column=0, sticky='w', padx=4, pady=3)
+            entry = ttk.Entry(connection, textvariable=variable, width=35)
+            entry.grid(row=row, column=1, sticky='ew', padx=4)
             self.busy_controls.append(entry)
-            self.button(connection, 'Browse', lambda k=kind: self.browse(k)).grid(row=row, column=2, padx=5)
+            self.button(connection, 'Browse', lambda k=kind: self.browse(k)).grid(row=row, column=2, padx=4)
         connection.columnconfigure(1, weight=1)
-        self.button(connection, 'Load / refresh live feeders', self.connect).grid(row=0, column=3, padx=8)
-        self.button(connection, 'Import hierarchy workbook', self.import_hierarchy).grid(row=1, column=3, padx=8)
+        self.load_button = self.button(connection, 'Load live feeders', self.connect)
+        self.load_button.grid(row=0, column=3, padx=4)
+        self.button(connection, 'Import hierarchy', self.import_hierarchy).grid(row=1, column=3, padx=4)
         tabs = ttk.Notebook(outer)
         tabs.pack(fill='both', expand=True)
-        selection = ttk.Frame(tabs, padding=8)
-        preview = ttk.Frame(tabs, padding=8)
+        selection = self.scroll_page(tabs, 'Select and fetch')
+        preview = self.scroll_page(tabs, 'Fetched data')
         logs = ttk.Frame(tabs, padding=8)
-        tabs.add(selection, text='Select and fetch')
-        tabs.add(preview, text='Fetched data')
         tabs.add(logs, text='Operation log')
         self.tabs = tabs
         filters = ttk.Frame(selection)
         filters.pack(fill='x')
         self.level_boxes = {}
         for i, key in enumerate(HIERARCHY):
-            ttk.Label(filters, text=key.title()).grid(row=0, column=i, sticky='w')
-            box = ttk.Combobox(filters, textvariable=self.levels[key], values=['All'], state='readonly', width=24)
-            box.grid(row=1, column=i, sticky='ew', padx=(0, 8), pady=4)
+            column = i % 2
+            row = (i // 2) * 2
+            ttk.Label(filters, text=key.title()).grid(row=row, column=column, sticky='w')
+            box = ttk.Combobox(filters, textvariable=self.levels[key], values=['All'], state='readonly', width=22)
+            box.grid(row=row + 1, column=column, sticky='ew', padx=(0, 8), pady=(0, 5))
             box.bind('<<ComboboxSelected>>', lambda event, k=key: self.level_changed(k))
             self.level_boxes[key] = box
-            filters.columnconfigure(i, weight=1)
+            filters.columnconfigure(column, weight=1)
+            self.busy_controls.append(box)
         search = ttk.Frame(selection)
-        search.pack(fill='x', pady=6)
-        mode = ttk.Combobox(search, textvariable=self.search_mode, values=['All', 'ID', 'Code', 'Name'], state='readonly', width=8)
+        search.pack(fill='x', pady=5)
+        mode = ttk.Combobox(search, textvariable=self.search_mode, values=['All', 'ID', 'Code', 'Name'], state='readonly', width=7)
         mode.pack(side='left')
         mode.bind('<<ComboboxSelected>>', lambda event: self.render_results())
-        entry = ttk.Entry(search, textvariable=self.query)
-        entry.pack(side='left', fill='x', expand=True, padx=6)
-        entry.bind('<KeyRelease>', lambda event: self.render_results())
-        self.button(search, 'Add matching feeders', self.add_matching).pack(side='right')
-        self.results = self.table(selection, ['id', 'codes', 'names', 'circle', 'division', 'subdivision', 'substation', 'mapping'], height=7)
+        self.search_entry = ttk.Entry(search, textvariable=self.query)
+        self.search_entry.pack(side='left', fill='x', expand=True, padx=6)
+        self.search_entry.bind('<KeyRelease>', self.schedule_search)
+        self.search_entry.bind('<Return>', lambda event: self.add_selected() if self.results.selection() else self.add_query_ids())
+        self.button(search, 'Add matching', self.add_matching).pack(side='right')
+        self.search_hint = tk.StringVar(value='Load live feeders to search names and codes, or add a feeder ID below to fetch directly.')
+        ttk.Label(selection, textvariable=self.search_hint, wraplength=900).pack(anchor='w', pady=(0, 4))
+        self.results = self.table(selection, ['id', 'codes', 'names', 'circle', 'division', 'subdivision', 'substation', 'mapping'], height=6)
         self.results.bind('<Double-1>', lambda event: self.add_selected())
-        actions = ttk.Frame(selection)
-        actions.pack(fill='x', pady=5)
-        self.button(actions, 'Add selected rows', self.add_selected).pack(side='left')
-        self.button(actions, 'Remove selected feeders', self.remove_selected).pack(side='left', padx=5)
-        self.button(actions, 'Clear selection', self.clear_selection).pack(side='left')
-        ttk.Label(actions, textvariable=self.summary).pack(side='right')
-        self.selected = self.table(selection, ['id', 'codes', 'names', 'circle', 'substation'], height=4)
-        manual = ttk.Frame(selection)
-        manual.pack(fill='x', pady=5)
-        ttk.Label(manual, text='Add IDs directly').pack(side='left')
-        self.manual_ids = ttk.Entry(manual, width=35)
-        self.manual_ids.pack(side='left', padx=6)
+        choices = ttk.Frame(selection)
+        choices.pack(fill='x', pady=5)
+        self.button(choices, 'Add selected rows', self.add_selected).pack(side='left')
+        self.button(choices, 'Remove selected', self.remove_selected).pack(side='left', padx=5)
+        self.button(choices, 'Clear selection', self.clear_selection).pack(side='left')
+        direct = ttk.Frame(selection)
+        direct.pack(fill='x', pady=5)
+        ttk.Label(direct, text='Feeder ID(s)').pack(side='left')
+        self.manual_ids = ttk.Entry(direct, width=28)
+        self.manual_ids.pack(side='left', fill='x', expand=True, padx=6)
+        self.manual_ids.bind('<Return>', lambda event: self.add_ids())
         self.busy_controls.append(self.manual_ids)
-        self.button(manual, 'Add IDs', self.add_ids).pack(side='left')
-        layers = ttk.LabelFrame(selection, text='Layers to fetch', padding=6)
+        self.button(direct, 'Add IDs', self.add_ids).pack(side='left')
+        ttk.Label(selection, text='Selected feeders').pack(anchor='w')
+        self.selected = self.table(selection, ['id', 'codes', 'names', 'circle', 'substation'], height=3)
+        layers = ttk.LabelFrame(selection, text='Layers to fetch', padding=5)
         layers.pack(fill='x', pady=5)
         for i, (key, label, view, shape) in enumerate(LAYERS):
             control = ttk.Checkbutton(layers, text=label, variable=self.layer_vars[key])
-            control.grid(row=i // 4, column=i % 4, sticky='w', padx=12, pady=3)
+            control.grid(row=i // 3, column=i % 3, sticky='w', padx=8, pady=3)
             self.busy_controls.append(control)
-        buttons = ttk.Frame(selection)
-        buttons.pack(fill='x', pady=4)
-        self.button(buttons, 'Fetch selected live data', self.fetch).pack(side='left')
-        self.button(buttons, 'Export fetched data as one ZIP', self.export).pack(side='left', padx=8)
-        self.button(buttons, 'Cancel operation', self.cancel).pack(side='right')
-        ttk.Label(preview, text='Select a layer to view up to 50 fetched records. Counts describe the stored fetch.').pack(anchor='w')
+        ttk.Label(preview, text='Select a layer to preview up to 50 fetched records.', wraplength=800).pack(anchor='w')
         self.counts = self.table(preview, ['layer', 'feeder', 'rows', 'finished_utc'], height=6)
         self.counts.bind('<<TreeviewSelect>>', self.show_sample)
-        self.sample = self.table(preview, ['record'], height=10)
+        self.sample = self.table(preview, ['record'], height=8)
         self.fetch_info = tk.StringVar(value='Fetch data to see records here.')
-        ttk.Label(preview, textvariable=self.fetch_info, wraplength=1050).pack(anchor='w', pady=5)
-        self.button(preview, 'Export fetched data as one ZIP', self.export).pack(anchor='w', pady=4)
+        ttk.Label(preview, textvariable=self.fetch_info, wraplength=850).pack(anchor='w', pady=5)
         self.button(preview, 'Open snapshot folder', self.open_snapshot).pack(anchor='w')
-        self.log = tk.Text(logs, wrap='word', height=15)
+        self.log = tk.Text(logs, wrap='word', height=10)
+        log_scroll = ttk.Scrollbar(logs, orient='vertical', command=self.log.yview)
+        self.log.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.0 ready. ArcMap can remain closed. VPN is required for live reads.')
-        progress = ttk.Frame(outer)
-        progress.pack(fill='x', pady=(8, 0))
-        self.progress = ttk.Progressbar(progress, mode='indeterminate', length=140)
-        self.progress.pack(side='right', padx=6)
-        ttk.Label(progress, textvariable=self.status, wraplength=950).pack(side='left', fill='x', expand=True)
+        self.log_message('Pilot 0.1.1 ready. Select a source, then load feeders or add IDs directly.')
+        self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
+        self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
+        self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
+        self.root.bind('<Configure>', self.resize_status, add='+')
+
+    def resize_status(self, event):
+        if event.widget == self.root:
+            self.status_label.configure(wraplength=max(250, event.width - 150))
+
+    def scroll_page(self, tabs, label):
+        page = ttk.Frame(tabs)
+        tabs.add(page, text=label)
+        canvas = tk.Canvas(page, highlightthickness=0, borderwidth=0)
+        scrollbar = ttk.Scrollbar(page, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        inner = ttk.Frame(canvas, padding=8)
+        window = canvas.create_window((0, 0), window=inner, anchor='nw')
+        inner.bind('<Configure>', lambda event: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
+        self.page_canvases[str(page)] = canvas
+        return inner
+
+    def mouse_scroll(self, event):
+        direction = -1 if getattr(event, 'delta', 0) > 0 or getattr(event, 'num', 0) == 4 else 1
+        widget = event.widget
+        if isinstance(widget, ttk.Treeview):
+            start, end = widget.yview()
+            if (direction < 0 and start > 0) or (direction > 0 and end < 1):
+                # Treeview's class binding already scrolls its own rows.
+                return
+        canvas = self.page_canvases.get(self.tabs.select())
+        if canvas and canvas.bbox('all') and canvas.bbox('all')[3] > canvas.winfo_height():
+            canvas.yview_scroll(direction * 3, 'units')
+
+    def schedule_search(self, event=None):
+        if self.search_timer:
+            self.root.after_cancel(self.search_timer)
+        self.search_timer = self.root.after(180, self.render_results)
+
+    def add_query_ids(self):
+        if self.query.get().strip() and self.search_mode.get() == 'ID':
+            self.manual_ids.delete(0, 'end')
+            self.manual_ids.insert(0, self.query.get())
+            self.add_ids()
 
     def table(self, parent, columns, height):
         frame = ttk.Frame(parent)
-        frame.pack(fill='both', expand=True, pady=3)
+        frame.pack(fill='x', expand=False, pady=3)
         tree = ttk.Treeview(frame, columns=columns, show='headings', selectmode='extended', height=height)
         for column in columns:
             tree.heading(column, text=column.replace('_', ' ').title())
@@ -249,9 +329,13 @@ class Application(object):
         return filter_catalog(self.catalog, self.query.get(), levels, self.search_mode.get())
 
     def render_results(self):
+        self.search_timer = None
         for value in self.results.get_children():
             self.results.delete(value)
-        for row in self.matching():
+        matches = self.matching()
+        if self.catalog:
+            self.search_hint.set('{0} live feeders loaded. {1} match the current search and hierarchy.'.format(len(self.catalog), len(matches)))
+        for row in matches:
             self.results.insert('', 'end', iid=str(row['id']), values=self.display(row, ['id', 'codes', 'names'] + HIERARCHY + ['mapping']))
 
     def display(self, row, columns):
@@ -304,6 +388,13 @@ class Application(object):
                 'ids': sorted(self.basket), 'layers': [key for key, label, view, shape in LAYERS if self.layer_vars[key].get()]}
 
     def fetch(self):
+        if not self.source.get().strip():
+            messages.showinfo('Connection', 'Select your MXD or SDE file first.')
+            return
+        if not self.basket and self.manual_ids.get().strip():
+            self.add_ids()
+        if not self.basket:
+            self.add_query_ids()
         selected = self.selection()
         if not selected['ids'] or not selected['layers']:
             messages.showinfo('Selection', 'Choose at least one feeder and one layer.')
@@ -353,12 +444,19 @@ class Application(object):
         options = {}
         if os.name == 'nt':
             options['creationflags'] = 0x08000000
+        # Use console Python for the redirected worker streams even when the GUI
+        # was launched by pythonw.exe. pythonw can leave stdout/stderr unavailable.
+        executable = sys.executable
+        if os.path.basename(executable).lower() == 'pythonw.exe':
+            executable = os.path.join(os.path.dirname(executable), 'python.exe')
+        options['env'] = dict(os.environ, PYTHONIOENCODING='utf-8')
         try:
-            self.process = subprocess.Popen([sys.executable, os.path.join(BASE, 'worker.py'), os.path.join(job, 'request.json'), self.result_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+            self.process = subprocess.Popen([executable, os.path.join(BASE, 'worker.py'), os.path.join(job, 'request.json'), self.result_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
         except Exception as error:
             self.process = None
             messages.showerror('Start failed', str(error))
             return
+        self.status.set('Starting ' + action + '...')
         self.progress.start(12)
         for control in self.busy_controls:
             # Keep cancellation available while the worker is running.
@@ -389,13 +487,15 @@ class Application(object):
                 self.finished(self.request['action'], response['data'])
             else:
                 error = response.get('error', 'Worker failed.')
-                self.status.set('Operation failed. See the operation log.')
+                self.status.set('Failed: ' + error[:220])
+                self.tabs.select(2)
                 self.log_message(error + '\n' + response.get('details', '') + '\n' + response.get('traceback', ''))
                 messages.showerror('Operation failed', error + '\n\nDetailed log: ' + self.job)
-        self.root.after(150, self.poll)
+        self.poll_timer = self.root.after(150, self.poll)
 
     def finished(self, action, data):
         if action == 'catalog':
+            self.log_message('Read method: ' + data.get('engine', 'database connection'))
             self.live_rows = data['feeders']
             self.catalog = build_catalog(self.live_rows, self.hierarchy)
             self.available = data['available']
@@ -411,6 +511,7 @@ class Application(object):
                 self.log_message('Connection warning: ' + warning)
             self.status.set('Loaded {0} live feeders. Search or select a hierarchy.'.format(len(self.catalog)))
             if data.get('warnings'):
+                self.tabs.select(2)
                 messages.showwarning('Some layers unavailable', '\n'.join(data['warnings']))
         elif action == 'fetch':
             self.snapshot = data
@@ -458,10 +559,20 @@ class Application(object):
                 return
             self.process.terminate()
             self.process.wait()
+        if self.search_timer:
+            self.root.after_cancel(self.search_timer)
+        self.root.after_cancel(self.poll_timer)
         self.root.destroy()
 
 
 if __name__ == '__main__':
     root = tk.Tk()
-    Application(root)
-    root.mainloop()
+    try:
+        Application(root)
+        root.mainloop()
+    except Exception:
+        details = traceback.format_exc()
+        with io.open(os.path.join(STATE, 'startup_error.txt'), 'w', encoding='utf-8') as handle:
+            handle.write(details)
+        messages.showerror('DISCO could not start', details)
+        root.destroy()

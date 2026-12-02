@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.0
+# DISCO Pilot 0.1.1
 
 A local Windows application for FESCO live feeder selection, fetching and shapefile export. The interface runs outside ArcMap using the Python and licence installed with ArcGIS Desktop 10.8.
 
@@ -12,18 +12,18 @@ A local Windows application for FESCO live feeder selection, fetching and shapef
 6. Use **Import hierarchy workbook** if needed, then click **Load / refresh live feeders**.
 7. Search by ID, code or name, or use the hierarchy filters. Add selected results, all matching results, or comma-separated IDs to the feeder selection.
 8. Select any combination of the seven layers and click **Fetch selected live data**.
-9. Review counts and up to 50 sample records per layer under **Fetched data**.
+9. Fetch and Export remain accessible in the fixed bottom bar. Scroll the selection and preview pages with the mouse wheel or right-hand scrollbar. Review counts and up to 50 sample records per layer under **Fetched data**.
 10. Click **Export fetched data as one ZIP** and choose a new filename.
 
 ArcMap can remain closed. A compatible ArcGIS Desktop licence and an authenticated database connection must be available. No additional Python packages are needed on the ArcMap PC. If Windows blocks the downloaded ZIP, use its Properties > Unblock option before extracting, where available. Follow your organisation's Windows execution settings if PowerShell script execution is centrally restricted.
 
 ## Selection and export behaviour
 
-The app reads seven fixed `dbo.V_*` views through the existing saved database connection. Existing MXD definition queries and feature selections do not restrict these reads. The saved source MXD is untouched. Database operations are SELECT queries.
+When you select an MXD, the app reads its embedded live network layers directly. It replaces the saved feeder filters in the in-memory document and clears feature selections. The file on disk is preserved. An explicit SDE connection or override uses the seven fixed `dbo.V_*` views through the saved database connection. All server access is read-only.
 
 Each fetch creates a local file geodatabase snapshot. Each selected layer combines all selected feeder IDs. One export ZIP contains the selected shapefiles, their companion files and a JSON manifest with feeder metadata, per-feeder counts, timestamps and field mappings. Shapefiles support one geometry type per layer, so points and lines are delivered as separate layers inside the ZIP.
 
-Each query generates a unique row identifier, preserving repeated pole associations and conductor rows. Database counts and copied per-feeder counts are compared. A detected count change fails the fetch with a retry instruction. Layers are fetched in sequence. The result represents separate fetch times, and count comparisons cannot detect every concurrent edit. Export uses the completed stored fetch. Changing the selection requires a new fetch.
+For MXD sources, rows are streamed into a new local feature class with its own unique row IDs. Source identifier fields, including a nonunique FeederID exposed as the query-layer OID, are retained as ordinary attributes. Repeated association records are preserved. Inserted row counts and per-feeder counts are validated against the fetched stream. SDE queries generate a unique row identifier and compare database counts with copied counts. Layers are fetched in sequence, and concurrent server changes can occur between reads. Export uses the completed stored fetch. Changing the selection requires a new fetch.
 
 Shapefile field names have a 10-character limit. Nulls, Unicode text, numeric precision and date/time values follow ArcGIS conversion behaviour. `manifest.json` documents renamed fields. The geodatabase snapshot retains the fetched fields. The app preserves original associations and performs no automatic deduplication.
 
@@ -47,7 +47,9 @@ This version implements selection, hierarchy filtering, live fetching, preview, 
 
 ## Verification
 
-Platform-independent selection and hierarchy tests run with `python -m unittest discover -s tests -v`. A fake ArcPy adapter exercises fetch/export control flow, row-count checks and ZIP behaviour. Windows launcher and GUI syntax are reviewed. The package still needs first-run validation on the user's ArcMap PC with its VPN and live connection. ArcPy, Windows and the live database are unavailable in the build environment.
+Run `python -m unittest discover -s tests -v`. The suite includes actual Tk interface tests when a display is available and skips them on headless runs. GUI tests invoke the load, fetch and export buttons, launch worker subprocesses with a test-only ArcPy adapter, inspect previews and verify the resulting ZIP manifest. They cover 800x550 windows, multiple Tk scale values, mouse-wheel page scrolling, direct ID fetch, visible worker failures and pythonw launcher handling. Worker tests also cover embedded MXD connections, repeated IDs, empty results and source filters.
+
+The 22-test suite passed under a virtual display in the build environment. Simulated ArcPy records exercise workflow integration. The Windows launcher, actual ArcGIS geometry conversion and VPN-backed live server require validation on the user's PC.
 
 Official references
 
