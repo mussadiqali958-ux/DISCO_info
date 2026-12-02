@@ -1,5 +1,13 @@
 # Changes
 
+## 0.1.4
+
+- Registered MXD query layers with geoprocessing before metadata and cursor access.
+- Replaced mapping-layer ListFields calls with Describe field metadata, including the featureClass metadata fallback.
+- Added a regression adapter that reproduces the reported mapping-layer lookup failure.
+- Verified temporary-layer cleanup when metadata processing fails.
+- Included exit codes in errors when a worker ends before producing its result.
+
 ## 0.1.3
 
 - Removed the custom subprocess environment that Windows Python 2.7 rejects when it contains Unicode values.

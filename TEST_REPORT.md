@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.3 test coverage
+# DISCO Pilot 0.1.4 test coverage
 
 The earlier v0.1.2 tests ran on Linux with CPython 2.7 and Python 3, a Tk display, and simulated ArcPy records. Windows CreateProcess behaviour was missing from that validation. The reported environment error exposed that gap.
 
@@ -24,22 +24,21 @@ The earlier v0.1.2 tests ran on Linux with CPython 2.7 and Python 3, a Tk displa
 | Interface | 800x550 windows, three Tk scaling values, mouse-wheel scrolling, fixed action buttons and displayed callback errors |
 | Python compatibility | ASCII settings, Unicode records, worker request/result JSON and actual CPython 2.7 execution |
 
-The suite contains 28 unittest tests. The combination test performs 381 fetch/export cases inside one test. Simulated ArcPy adapters supply test records and simulate geometry conversion.
+The suite contains 31 unittest tests. The combination test performs 381 fetch/export cases inside one test. Simulated ArcPy adapters supply test records and simulate geometry conversion.
+
+## MXD field-resolution regression
+
+The v0.1.3 live run reached ListFields and failed because the MXD display-layer name was resolved as a dataset. The new path registers a temporary geoprocessing layer, reads fields through Describe, and uses the registered name for source cursors. The regression adapter rejects direct mapping-layer field and cursor calls. Tests verify successful retrieval, the featureClass metadata fallback, and temporary-layer cleanup after a failure.
 
 ## Native Windows results
 
-Native run passed on Microsoft Windows Server 2025 using Python 2.7.18 x86 (win32).
+Passed on Windows Server 2025 with x86 Python 2.7.18, through both python.exe and pythonw.exe. Each run passed 31 tests, including the 381 simulated fetch/export selection cases and the mapping-layer field lookup regression.
 
-| Execution mode | Result |
-| --- | --- |
-| Windows python.exe | 28 tests passed, including 381 simulated fetch/export selection cases |
-| Windows pythonw.exe | 28 tests passed, including GUI launch and worker subprocess handling |
-| Linux CPython 2.7.18 with Tk display | 28 tests passed |
-| Linux Python 3 with Tk display | 28 tests passed |
+The Linux CPython 2.7.18 and Python 3 runs also passed all 31 tests.
 
-[Successful native Windows run](https://github.com/mussadiqali958-ux/DISCO_info/actions/runs/46903668308)
+[Successful native Windows run](https://github.com/mussadiqali958-ux/DISCO_info/actions/runs/46906064020)
 
-The native run also found a mouse-wheel test failure during development. Direct page wheel bindings and focused native event testing were corrected before the successful run.
+The ArcPy backend in these tests is simulated. The actual ArcGIS/server connection remains a live validation requirement.
 
 ## Validation still requiring the user's environment
 
