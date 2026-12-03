@@ -38,7 +38,11 @@ New regressions cover primary-source precedence, source switching, hierarchy cod
 
 ## Native Windows results
 
-Awaiting the v0.1.5 native run.
+Passed on Windows Server 2025 with x86 Python 2.7.18 through both python.exe and pythonw.exe. Each run passed all 40 tests, including the 381 simulated fetch/export layer-selection cases.
+
+[Successful native Windows run](https://github.com/mussadiqali958-ux/DISCO_info/actions/runs/47078528892)
+
+The Linux CPython 2.7.18 and Python 3 runs also passed all 40 tests. Actual ArcGIS/server access remains a live validation requirement.
 
 ## Validation still requiring the user's environment
 
