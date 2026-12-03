@@ -8,9 +8,10 @@ from model import clean
 MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 SPECS = {
+    'Fesco feeders 21012026': ({'circle': 0, 'circle_code': 1, 'division': 2, 'division_code': 3, 'subdivision': 4, 'subdivision_code': 5, 'substation': 6, 'grid_code': 7, 'name': 8, 'code': 9}, 'CIRCLE NAME'),
     'FID': ({'circle': 0, 'division': 1, 'subdivision': 2, 'substation': 3, 'code': 4, 'name': 5}, 'CircleName'),
-    'Feeders List': ({'code': 1, 'name': 2, 'substation': 10, 'subdivision': 14, 'division': 16, 'circle': 18}, 'Sr. #'),
-    'Feeders Length': ({'id': 0, 'name': 1, 'code': 2, 'substation': 4, 'subdivision': 6, 'division': 8, 'circle': 10}, 'Feeder ID'),
+    'Feeders List': ({'code': 1, 'name': 2, 'substation': 10, 'subdivision': 14, 'division': 16, 'circle': 18, 'circle_code': 17, 'division_code': 15, 'subdivision_code': 13, 'grid_code': 9}, 'Sr. #'),
+    'Feeders Length': ({'id': 0, 'name': 1, 'code': 2, 'substation': 4, 'subdivision': 6, 'division': 8, 'circle': 10, 'circle_code': 11, 'division_code': 9, 'subdivision_code': 7, 'grid_code': 5}, 'Feeder ID'),
     'Consumers': ({'name': 0, 'code': 1, 'id': 2}, 'FeederName')
 }
 

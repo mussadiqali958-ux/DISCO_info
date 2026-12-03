@@ -1,5 +1,14 @@
 # Changes
 
+## 0.1.5
+
+- Added the dated feeder sheet, hierarchy codes and a selectable primary source.
+- Populated Circle > Division > Subdivision > Grid dropdowns before connection.
+- Preserved hierarchy choices when live feeders load and included grid codes in choices.
+- Added explicit ID/code bridges, compatible missing-grid supplementation and provenance.
+- Updated bundled feeder references from the latest supplied workbook.
+- Added hierarchy and interface regression tests.
+
 ## 0.1.4
 
 - Registered MXD query layers with geoprocessing before metadata and cursor access.

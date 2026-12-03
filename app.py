@@ -19,7 +19,7 @@ except ImportError:
     import tkinter as tk
     from tkinter import ttk, filedialog as dialogs, messagebox as messages
     import queue
-from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids, string_type
+from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids, string_type, HIERARCHY_LABELS, DEFAULT_HIERARCHY_SOURCE, hierarchy_sources, hierarchy_reference, hierarchy_option, hierarchy_value_matches
 from hierarchy_import import import_workbook
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +53,8 @@ class Application(object):
         root.geometry('{0}x{1}'.format(width, height))
         root.minsize(760, 500)
         self.config = load_json(os.path.join(STATE, 'settings.json'), {})
-        self.hierarchy = load_json(os.path.join(STATE, 'hierarchy.json.gz'), load_json(os.path.join(BASE, 'data', 'hierarchy.json.gz'), []))
+        self.hierarchy = load_json(os.path.join(STATE, 'hierarchy_v2.json.gz'), load_json(os.path.join(BASE, 'data', 'hierarchy.json.gz'), []))
+        self.hierarchy_source = tk.StringVar(value=self.config.get('hierarchy_sheet', DEFAULT_HIERARCHY_SOURCE))
         self.live_rows = []
         self.catalog = []
         self.basket = {}
@@ -73,6 +74,7 @@ class Application(object):
         self.status = tk.StringVar(value='Connect VPN, select your MXD or SDE file, then load live feeders.')
         self.summary = tk.StringVar(value='0 feeders selected')
         self.create_ui()
+        self.update_filters()
         root.report_callback_exception = self.callback_error
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.poll_timer = root.after(150, self.poll)
@@ -120,7 +122,7 @@ class Application(object):
         heading = ttk.Frame(outer)
         heading.pack(fill='x')
         ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
-        ttk.Label(heading, text='Pilot 0.1.4').pack(side='right')
+        ttk.Label(heading, text='Pilot 0.1.5').pack(side='right')
         connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
         connection.pack(fill='x', pady=6)
         for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
@@ -133,6 +135,13 @@ class Application(object):
         self.load_button = self.button(connection, 'Load live feeders', self.connect)
         self.load_button.grid(row=0, column=3, padx=4)
         self.button(connection, 'Import hierarchy', self.import_hierarchy).grid(row=1, column=3, padx=4)
+        ttk.Label(connection, text='Hierarchy source').grid(row=2, column=0, sticky='w', padx=4, pady=3)
+        self.source_box = ttk.Combobox(connection, textvariable=self.hierarchy_source, state='readonly', values=hierarchy_sources(self.hierarchy) or [DEFAULT_HIERARCHY_SOURCE, 'Feeders List', 'FID'], width=28)
+        self.source_box.grid(row=2, column=1, sticky='ew', padx=4, pady=3)
+        self.source_box.bind('<<ComboboxSelected>>', self.change_hierarchy_source)
+        self.busy_controls.append(self.source_box)
+        self.hierarchy_note = tk.StringVar()
+        ttk.Label(connection, textvariable=self.hierarchy_note, wraplength=900).grid(row=3, column=0, columnspan=4, sticky='w', padx=4)
         tabs = ttk.Notebook(outer)
         tabs.pack(fill='both', expand=True)
         selection = self.scroll_page(tabs, 'Select and fetch')
@@ -140,13 +149,14 @@ class Application(object):
         logs = ttk.Frame(tabs, padding=8)
         tabs.add(logs, text='Operation log')
         self.tabs = tabs
+        ttk.Label(selection, text='Circle > Division > Subdivision > Grid > Feeder').pack(anchor='w', pady=(0, 6))
         filters = ttk.Frame(selection)
         filters.pack(fill='x')
         self.level_boxes = {}
         for i, key in enumerate(HIERARCHY):
             column = i % 2
             row = (i // 2) * 2
-            ttk.Label(filters, text=key.title()).grid(row=row, column=column, sticky='w')
+            ttk.Label(filters, text=HIERARCHY_LABELS[key]).grid(row=row, column=column, sticky='w')
             box = ttk.Combobox(filters, textvariable=self.levels[key], values=['All'], state='readonly', width=22)
             box.grid(row=row + 1, column=column, sticky='ew', padx=(0, 8), pady=(0, 5))
             box.bind('<<ComboboxSelected>>', lambda event, k=key: self.level_changed(k))
@@ -201,7 +211,7 @@ class Application(object):
         log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.4 ready. Select a source, then load feeders or add IDs directly.')
+        self.log_message('Pilot 0.1.5 ready. Select a source, then load feeders or add IDs directly.')
         self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
@@ -258,7 +268,7 @@ class Application(object):
         frame.pack(fill='x', expand=False, pady=3)
         tree = ttk.Treeview(frame, columns=columns, show='headings', selectmode='extended', height=height)
         for column in columns:
-            tree.heading(column, text=column.replace('_', ' ').title())
+            tree.heading(column, text={'id': 'Feeder ID', 'codes': 'Feeder code', 'names': 'Feeder name', 'substation': 'Grid'}.get(column, column.replace('_', ' ').title()))
             tree.column(column, width=150, minwidth=65, stretch=False)
         vertical = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
         horizontal = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
@@ -292,10 +302,17 @@ class Application(object):
             return
         try:
             rows = import_workbook(path)
-            with gzip.open(os.path.join(STATE, 'hierarchy.json.gz'), 'wb') as handle:
+            sources = hierarchy_sources(rows)
+            if not sources:
+                raise ValueError('This workbook has no circle, division, subdivision or grid reference values.')
+            with gzip.open(os.path.join(STATE, 'hierarchy_v2.json.gz'), 'wb') as handle:
                 handle.write(json.dumps(rows, ensure_ascii=True).encode('utf-8'))
             self.hierarchy = rows
-            self.catalog = build_catalog(self.live_rows, rows)
+            self.source_box['values'] = sources
+            if self.hierarchy_source.get() not in sources:
+                self.hierarchy_source.set(DEFAULT_HIERARCHY_SOURCE if DEFAULT_HIERARCHY_SOURCE in sources else ('FID' if 'FID' in sources else sources[0]))
+            self.snapshot = None
+            self.catalog = build_catalog(self.live_rows, rows, self.hierarchy_source.get())
             # Existing basket records must be selected again after hierarchy changes.
             self.basket.clear()
             self.render_basket()
@@ -307,6 +324,17 @@ class Application(object):
             messages.showinfo('Hierarchy imported', 'Imported {0} feeder reference entries. Load live feeders or select them again.'.format(len(rows)))
         except Exception as error:
             messages.showerror('Hierarchy import failed', string_type(error))
+
+    def change_hierarchy_source(self, event=None):
+        self.snapshot = None
+        self.basket.clear()
+        self.render_basket()
+        self.catalog = build_catalog(self.live_rows, self.hierarchy, self.hierarchy_source.get())
+        for variable in self.levels.values():
+            variable.set('All')
+        self.update_filters()
+        self.render_results()
+        self.status.set('Hierarchy source: ' + self.hierarchy_source.get() + '. Select the hierarchy and load live feeders.')
 
     def connect(self):
         if not self.source.get().strip():
@@ -322,10 +350,18 @@ class Application(object):
         self.render_results()
 
     def update_filters(self):
+        reference = hierarchy_reference(self.hierarchy, self.hierarchy_source.get())
+        codes = set(row.get('code') for row in reference if row.get('code'))
+        missing = sum(not row.get('substation') for row in reference)
+        self.hierarchy_note.set('{0:,} feeder codes | {1} circles | {2} divisions | {3} subdivisions | {4} grid codes | {5} missing grid'.format(len(codes), len(set(row.get('circle') for row in reference if row.get('circle'))), len(set(row.get('division') for row in reference if row.get('division'))), len(set(row.get('subdivision') for row in reference if row.get('subdivision'))), len(set(row.get('grid_code') for row in reference if row.get('grid_code'))), missing))
+        # Workbook branches are available before the VPN connection is opened.
+        rows = reference + self.catalog
         for index, key in enumerate(HIERARCHY):
-            parents = dict((p, self.levels[p].get()) for p in HIERARCHY[:index] if self.levels[p].get() != 'All')
-            rows = filter_catalog(self.catalog, levels=parents)
-            options = sorted(set(r[key] for r in rows if r.get(key)))
+            parents = dict((parent, self.levels[parent].get()) for parent in HIERARCHY[:index] if self.levels[parent].get() != 'All')
+            matching = [row for row in rows if all(hierarchy_value_matches(row, parent, value) for parent, value in parents.items())]
+            options = sorted(set(hierarchy_option(row, key) for row in matching if row.get(key)))
+            if self.levels[key].get() not in ['All'] + options:
+                self.levels[key].set('All')
             self.level_boxes[key]['values'] = ['All'] + options
 
     def matching(self):
@@ -343,7 +379,7 @@ class Application(object):
             self.results.insert('', 'end', iid=str(row['id']), values=self.display(row, ['id', 'codes', 'names'] + HIERARCHY + ['mapping']))
 
     def display(self, row, columns):
-        return [', '.join(row.get(k, [])) if k in ('codes', 'names') else row.get(k, '') for k in columns]
+        return [', '.join(row.get(k, [])) if k in ('codes', 'names') else (hierarchy_option(row, k) if k == 'substation' else row.get(k, '')) for k in columns]
 
     def add_selected(self):
         identities = set(int(value) for value in self.results.selection())
@@ -389,7 +425,7 @@ class Application(object):
 
     def selection(self):
         return {'source': self.source.get().strip(), 'connection': self.connection.get().strip(),
-                'ids': sorted(self.basket), 'layers': [key for key, label, view, shape in LAYERS if self.layer_vars[key].get()]}
+                'hierarchy_source': self.hierarchy_source.get(), 'ids': sorted(self.basket), 'layers': [key for key, label, view, shape in LAYERS if self.layer_vars[key].get()]}
 
     def fetch(self):
         if not self.source.get().strip():
@@ -440,7 +476,7 @@ class Application(object):
             self.basket.clear()
             self.render_basket()
             self.render_results()
-        save_json(os.path.join(STATE, 'settings.json'), {'source': self.source.get(), 'connection': self.connection.get()})
+        save_json(os.path.join(STATE, 'settings.json'), {'source': self.source.get(), 'connection': self.connection.get(), 'hierarchy_sheet': self.hierarchy_source.get()})
         self.request = request
         self.job = job
         self.result_path = os.path.join(job, 'result.json')
@@ -506,10 +542,8 @@ class Application(object):
         if action == 'catalog':
             self.log_message('Read method: ' + data.get('engine', 'database connection'))
             self.live_rows = data['feeders']
-            self.catalog = build_catalog(self.live_rows, self.hierarchy)
+            self.catalog = build_catalog(self.live_rows, self.hierarchy, self.hierarchy_source.get())
             self.available = data['available']
-            for key in HIERARCHY:
-                self.levels[key].set('All')
             self.update_filters()
             self.render_results()
             counts = {}

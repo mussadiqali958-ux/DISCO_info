@@ -182,6 +182,31 @@ class GUIWorkflowTests(unittest.TestCase):
         self.assertIsNone(self.instance.process)
         self.assertTrue(any('Selection' in item[1] for item in self.notifications))
 
+    def test_hierarchy_browsing_before_connection_and_preserved_on_load(self):
+        primary = {'source': 'Fesco feeders 21012026', 'code': '001', 'name': 'City', 'circle': 'Circle A', 'division': 'Division A', 'subdivision': 'Subdivision A', 'substation': 'Grid A'}
+        self.instance.hierarchy = [primary]
+        self.instance.hierarchy_source.set(primary['source'])
+        self.instance.update_filters()
+        self.assertIn('Circle A', self.instance.level_boxes['circle']['values'])
+        for key in ('circle', 'division', 'subdivision', 'substation'):
+            self.instance.levels[key].set(primary[key])
+            self.instance.level_changed(key)
+        self.instance.load_button.invoke()
+        self.wait_for_worker()
+        self.assertEqual(self.instance.levels['substation'].get(), 'Grid A')
+        self.assertEqual([r['id'] for r in self.instance.matching()], [18])
+        self.assertEqual(self.instance.results.heading('substation')['text'], 'Grid')
+
+    def test_changing_reference_source_invalidates_fetch(self):
+        self.instance.manual_ids.insert(0, '18')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertIsNotNone(self.instance.snapshot)
+        self.instance.hierarchy_source.set('FID')
+        self.instance.change_hierarchy_source()
+        self.assertIsNone(self.instance.snapshot)
+        self.assertEqual(self.instance.basket, {})
+
     def test_callback_failure_is_reported(self):
         try:
             raise ValueError('Example callback failure')

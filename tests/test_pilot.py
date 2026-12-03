@@ -47,6 +47,61 @@ class SelectionTests(unittest.TestCase):
                 feeder_ids([value])
 
 
+class UpdatedHierarchyTests(unittest.TestCase):
+    def reference(self):
+        return {'source': 'Fesco feeders 21012026', 'code': '001', 'name': 'City',
+                'circle': 'CIRCLE A', 'division': 'DIVISION A', 'subdivision': 'SUBDIVISION A',
+                'substation': 'GRID A', 'circle_code': '1', 'division_code': '11',
+                'subdivision_code': '111', 'grid_code': '7'}
+    def test_primary_hierarchy_and_codes_override_legacy_assignments(self):
+        primary = self.reference()
+        legacy = dict(primary, source='FID', circle='Legacy Circle')
+        live = [{'id': 18, 'codes': ['001'], 'names': ['City']}]
+        current = build_catalog(live, [primary, legacy])[0]
+        self.assertEqual(current['circle'], 'CIRCLE A')
+        self.assertEqual(current['grid'], 'GRID A')
+        self.assertEqual(current['grid_code'], '7')
+        legacy_result = build_catalog(live, [primary, legacy], 'FID')[0]
+        self.assertEqual(legacy_result['circle'], 'Legacy Circle')
+    def test_explicit_id_can_bridge_a_changed_feeder_code(self):
+        primary = self.reference()
+        link = {'source': 'Consumers', 'id': '18', 'code': '001'}
+        result = build_catalog([{'id': 18, 'codes': ['new-code'], 'names': ['City']}], [primary, link])[0]
+        self.assertEqual(result['circle'], 'CIRCLE A')
+        self.assertEqual(result['mapping_basis'], 'Explicit feeder ID/code mapping')
+    def test_grid_fills_only_from_compatible_same_code_records(self):
+        from model import hierarchy_reference, DEFAULT_HIERARCHY_SOURCE
+        primary = dict(self.reference(), substation='', grid_code='')
+        legacy = dict(self.reference(), source='FID', substation='GRID B')
+        value = hierarchy_reference([primary, legacy], DEFAULT_HIERARCHY_SOURCE)[0]
+        self.assertEqual(value['substation'], 'GRID B')
+        self.assertEqual(value['filled_from'], ['FID'])
+        conflicting = dict(legacy, division='OTHER DIVISION')
+        unresolved = hierarchy_reference([primary, conflicting], DEFAULT_HIERARCHY_SOURCE)[0]
+        self.assertEqual(unresolved['substation'], '')
+    def test_partial_primary_retains_known_circle_and_marks_missing_grid(self):
+        primary = dict(self.reference(), substation='', grid_code='')
+        result = build_catalog([{'id': 18, 'codes': ['001'], 'names': ['City']}], [primary])[0]
+        self.assertEqual(result['mapping'], 'Partial hierarchy')
+        self.assertEqual(result['circle'], 'CIRCLE A')
+        self.assertEqual(result['grid'], '')
+    def test_every_hierarchy_level_filters_the_correct_feeders(self):
+        hierarchy = [self.reference(), dict(self.reference(), code='002', substation='GRID B')]
+        live = [{'id': 18, 'codes': ['001'], 'names': ['City']}, {'id': 20, 'codes': ['002'], 'names': ['City']}]
+        rows = build_catalog(live, hierarchy)
+        selected = filter_catalog(rows, levels={'circle': 'CIRCLE A', 'division': 'DIVISION A', 'subdivision': 'SUBDIVISION A', 'substation': 'GRID B'})
+        self.assertEqual([r['id'] for r in selected], [20])
+
+    def test_same_grid_name_with_different_codes_is_disambiguated(self):
+        from model import hierarchy_option
+        first = self.reference()
+        second = dict(self.reference(), code='002', grid_code='8')
+        rows = build_catalog([{'id': 18, 'codes': ['001']}, {'id': 20, 'codes': ['002']}], [first, second])
+        self.assertEqual(hierarchy_option(rows[0], 'substation'), 'GRID A [7]')
+        selected = filter_catalog(rows, levels={'substation': 'GRID A [8]'})
+        self.assertEqual([row['id'] for row in selected], [20])
+
+
 class WorkbookTests(unittest.TestCase):
     def test_local_workbook_import_ignores_serial(self):
         from hierarchy_import import import_workbook
@@ -61,6 +116,35 @@ class WorkbookTests(unittest.TestCase):
             self.assertEqual(rows[0]['code'], '001')
             self.assertNotIn('id', rows[0])
             self.assertEqual(rows[0]['circle'], 'Example Circle')
+        finally:
+            shutil.rmtree(directory)
+
+    def test_dated_hierarchy_sheet_imports_all_level_codes(self):
+        from hierarchy_import import import_workbook
+        directory = tempfile.mkdtemp()
+        try:
+            path = os.path.join(directory, 'hierarchy.xlsx')
+            namespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('xl/workbook.xml', '<workbook xmlns="' + namespace + '" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Fesco feeders 21012026" sheetId="1" r:id="rId1"/></sheets></workbook>')
+                archive.writestr('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+                headers = ['CIRCLE NAME', 'CIRCLE CODE', 'DIVISION NAME', 'DIVISION CODE', 'SUBDIVISION NAME', 'SUBDIVISION CODE', 'GRID NAME WITH CAPACITY', 'GRID CODE', 'FEEDER NAME', 'FEEDER CODE']
+                values = ['Circle A', '1', 'Division A', '11', 'Subdivision A', '111', 'Grid A', '7', 'City', '001']
+                xml = '<worksheet xmlns="' + namespace + '"><sheetData>'
+                for number, cells in enumerate([headers, values], 1):
+                    xml += '<row r="' + str(number) + '">'
+                    for index, value in enumerate(cells):
+                        cell = chr(65 + index) + str(number)
+                        xml += '<c r="' + cell + '" t="inlineStr"><is><t>' + value + '</t></is></c>'
+                    xml += '</row>'
+                archive.writestr('xl/worksheets/sheet1.xml', xml + '</sheetData></worksheet>')
+            result = import_workbook(path)[0]
+            self.assertEqual(result['circle_code'], '1')
+            self.assertEqual(result['division_code'], '11')
+            self.assertEqual(result['subdivision_code'], '111')
+            self.assertEqual(result['grid_code'], '7')
+            self.assertEqual(result['code'], '001')
+            self.assertNotIn('id', result)
         finally:
             shutil.rmtree(directory)
 

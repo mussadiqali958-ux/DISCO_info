@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.4
+# DISCO Pilot 0.1.5
 
 A local Windows application for FESCO live feeder selection, fetching and shapefile export. The interface runs outside ArcMap using the Python and licence installed with ArcGIS Desktop 10.8.
 
@@ -29,11 +29,17 @@ Shapefile field names have a 10-character limit. Nulls, Unicode text, numeric pr
 
 ## Hierarchy supplied with this pilot
 
-Use **Import hierarchy workbook** to select the supplied **FESCO Field Survey.xlsx** on your PC. The importer recognises the FID, Feeders List, Feeders Length and Consumers sheets. It extracts feeder reference columns and saves them locally. A separately delivered pilot package may include the pre-extracted hierarchy. The GitHub repository contains application code and the importer. Organisational hierarchy records stay outside the repository.
+The application uses **Circle > Division > Subdivision > Grid > Feeder**. Grid is the UI label for the existing internal `substation` field. Grid choices include their supplied codes so identical grid names with different codes can be selected separately.
 
-Importing a revised workbook clears the feeder selection so you can select against the revised mapping. Saved fetches retain their original mapping provenance.
+The download includes feeder reference columns extracted from the supplied **FESCO Field Survey(1).xlsx**. The default primary source is **Fesco feeders 21012026**, with 1,463 unique feeder codes. Use **Hierarchy source** to switch to another supplied list. The source list supplies branch names and hierarchy codes. Auxiliary sheets supply explicit server feeder ID/code links.
 
-The live database establishes available server feeder IDs, codes and names. Hierarchy matching uses exact feeder codes. Explicit `Feeder ID` / `FeederID` entries provide a fallback. The FID sheet's **Starting Serial Number** is excluded from server ID matching. FID hierarchy assignments take priority when available. Conflicting assignments are marked for review and excluded from hierarchy filters. Unmapped feeders remain searchable and selectable by their live identity. Names alone do not establish identity. Feeder names that repeat are displayed with their IDs, codes and available hierarchy.
+Hierarchy dropdowns are populated from the workbook before a live connection is made. Choose a hierarchy, load live feeders to resolve server identities, and use **Add matching** to select the resulting feeders. Matching reference branches remain selected when live feeders load.
+
+The primary sheet has 13 missing grid names. Six can be supplemented by exact feeder-code matches with compatible parent branches in other supplied sheets. Seven remain marked as incomplete. Supplemented values retain source provenance. Similar names and workbook serial numbers are excluded from server ID matching. Codes, explicit ID/code bridges and provenance are included with exported feeder metadata.
+
+Use **Import hierarchy** to load a revised workbook in the same format. Recognised sheets are Fesco feeders 21012026, FID, Feeders List, Feeders Length and Consumers. Source columns are checked before use. Importing or switching the reference source clears the selection and invalidates an older fetch.
+
+Imported references in this version use `%LOCALAPPDATA%\DISCO Pilot\hierarchy_v2.json.gz`. The bundled update is used when that file is absent. This allows the new workbook to take effect while preserving older pilot reference files. Organisational reference records are delivered locally with the package and stay outside the GitHub source repository.
 
 ## Local files and logs
 
@@ -49,7 +55,7 @@ This version implements selection, hierarchy filtering, live fetching, preview, 
 
 Run `python -m unittest discover -s tests -v`. The suite includes actual Tk interface tests when a display is available and skips them on headless runs. GUI tests invoke the load, fetch and export buttons, launch worker subprocesses with a test-only ArcPy adapter, inspect previews and verify the resulting ZIP manifest. They cover 800x550 windows, multiple Tk scale values, mouse-wheel page scrolling, direct ID fetch, visible worker failures and pythonw launcher handling. Worker tests also cover embedded MXD connections, repeated IDs, empty results and source filters.
 
-The suite contains 31 tests, including a loop over all 127 non-empty layer selections with single-feeder, multiple-feeder and empty-result scopes (381 fetch/export cases per run). Local runs passed on CPython 2.7.18 and Python 3. Windows-specific launch checks cover inherited environment values, redirected standard handles and pythonw-to-python worker selection. GitHub Actions runs the suite on Windows with x86 Python 2.7.18 through both python.exe and pythonw.exe. The current native run results are recorded in TEST_REPORT.md. Simulated ArcPy records exercise workflow integration. The PowerShell launcher with an actual ArcGIS installation, ArcGIS geometry conversion, and VPN-backed live server require validation on the user's PC.
+The suite contains 40 tests, including a loop over all 127 non-empty layer selections with single-feeder, multiple-feeder and empty-result scopes (381 fetch/export cases per run). Local runs passed on CPython 2.7.18 and Python 3. Windows-specific launch checks cover inherited environment values, redirected standard handles and pythonw-to-python worker selection. GitHub Actions runs the suite on Windows with x86 Python 2.7.18 through both python.exe and pythonw.exe. The current native run results are recorded in TEST_REPORT.md. Simulated ArcPy records exercise workflow integration. The PowerShell launcher with an actual ArcGIS installation, ArcGIS geometry conversion, and VPN-backed live server require validation on the user's PC.
 
 Official references
 
