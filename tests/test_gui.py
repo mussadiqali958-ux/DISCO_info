@@ -56,7 +56,7 @@ class GUIWorkflowTests(unittest.TestCase):
             self.root.tk.call('tk', 'scaling', scale)
             self.root.geometry('800x550')
             self.root.update()
-            for button in (self.instance.fetch_button, self.instance.export_button):
+            for button in (self.instance.fetch_button, self.instance.export_button, self.instance.scope_export_button):
                 self.assertTrue(button.winfo_ismapped())
                 self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
             canvas = self.instance.page_canvases[self.instance.tabs.select()]
@@ -206,6 +206,93 @@ class GUIWorkflowTests(unittest.TestCase):
         self.instance.change_hierarchy_source()
         self.assertIsNone(self.instance.snapshot)
         self.assertEqual(self.instance.basket, {})
+
+    def area_reference(self):
+        from test_scope import references
+        self.instance.hierarchy = references()[:2]
+        self.instance.reference_catalog = []
+        self.instance.hierarchy_source.set('Fesco feeders 21012026')
+        self.instance.update_filters()
+
+    def test_whole_circle_one_click_refresh_fetch_export(self):
+        self.area_reference()
+        self.instance.query.set('18')
+        self.instance.search_mode.set('ID')
+        self.instance.export_scope.set('Whole circle')
+        self.instance.scope_changed()
+        self.instance.levels['circle'].set('Circle A')
+        self.instance.level_changed('circle')
+        self.assertTrue(self.instance.level_boxes['division'].instate(['disabled']))
+        output = os.path.join(self.directory, 'whole-circle.zip')
+        original = self.app_module.dialogs.asksaveasfilename
+        self.app_module.dialogs.asksaveasfilename = lambda **kwargs: output
+        try:
+            self.instance.scope_export_button.invoke()
+            self.wait_for_worker()
+        finally:
+            self.app_module.dialogs.asksaveasfilename = original
+        self.assertTrue(os.path.exists(output), self.notifications)
+        with zipfile.ZipFile(output) as archive:
+            manifest = json.loads(archive.read('manifest.json').decode('utf-8'))
+            self.assertEqual(manifest['ids'], [18, 20])
+            self.assertEqual(manifest['selection']['export_scope'], 'Whole circle')
+            self.assertEqual(manifest['scope_summary']['matched_live_feeders'], 2)
+            self.assertEqual(manifest['scope_summary']['unlinked_feeder_codes'], [])
+            self.assertIn('hierarchy_summary.csv', archive.namelist())
+            self.assertTrue(all(layer['rows'] == 3 for layer in manifest['layers']))
+
+    def test_whole_division_fetch_selects_every_feeder(self):
+        self.area_reference()
+        self.instance.export_scope.set('Whole division')
+        self.instance.scope_changed()
+        self.instance.levels['division'].set('Division 1')
+        self.instance.level_changed('division')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertIsNotNone(self.instance.snapshot, self.notifications)
+        self.assertEqual(self.instance.snapshot['manifest']['ids'], [18, 20])
+        self.assertEqual(self.instance.levels['circle'].get(), 'Circle A')
+        self.assertEqual(self.instance.levels['subdivision'].get(), 'All')
+
+    def test_id_dropdown_selects_one_duplicate_named_feeder(self):
+        self.area_reference()
+        self.instance.load_button.invoke()
+        self.wait_for_worker()
+        self.instance.export_scope.set('Single feeder')
+        self.instance.scope_changed()
+        self.instance.manual_ids.set('City')
+        self.instance.update_feeder_choices(typed=True)
+        choices = self.instance.manual_ids['values']
+        self.assertEqual(len(choices), 2)
+        chosen = next(label for label in choices if label.startswith('20 |'))
+        self.instance.manual_ids.set(chosen)
+        self.instance.choose_feeder()
+        self.assertEqual(sorted(self.instance.basket), [20])
+        self.assertEqual(self.instance.levels['substation'].get(), 'Grid 2 [2]')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        self.assertEqual(self.instance.snapshot['manifest']['ids'], [20])
+
+    def test_group_export_reports_unlinked_workbook_feeders(self):
+        self.area_reference()
+        self.instance.hierarchy.append(dict(self.instance.hierarchy[0], code='999', name='Unlinked'))
+        self.instance.export_scope.set('Whole circle')
+        self.instance.scope_changed()
+        self.instance.levels['circle'].set('Circle A')
+        self.instance.level_changed('circle')
+        self.instance.fetch_button.invoke()
+        self.wait_for_worker()
+        summary = self.instance.snapshot['manifest']['scope_summary']
+        self.assertEqual(summary['unlinked_feeder_codes'], ['999'])
+        self.assertIn('1 unlinked workbook codes', self.instance.scope_note.get())
+
+    def test_empty_group_choice_cannot_export_everything(self):
+        self.area_reference()
+        self.instance.export_scope.set('Whole circle')
+        self.instance.scope_changed()
+        self.instance.fetch_button.invoke()
+        self.assertIsNone(self.instance.process)
+        self.assertTrue(any('Choose a circle' in notice[2] for notice in self.notifications))
 
     def test_callback_failure_is_reported(self):
         try:

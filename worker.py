@@ -159,8 +159,9 @@ def fetch_from_mxd(arcpy, request, job):
         raise ValueError('Missing selected layers in the MXD: ' + ', '.join(missing))
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
     geodatabase = os.path.join(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.5', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.6', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
+                'scope_summary': request.get('scope_summary'),
                 'engine': 'MXD embedded live layers',
                 'note': 'Layers are read in sequence through the saved MXD connection.'}
     expression = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
@@ -289,8 +290,9 @@ def fetch(arcpy, request, job):
     db = arcpy.ArcSDESQLExecute(connection)
     geodatabase = os.path.join(job, 'snapshot.gdb')
     arcpy.CreateFileGDB_management(job, 'snapshot.gdb')
-    manifest = {'version': '0.1.5', 'started_at': now(), 'ids': ids, 'layers': [],
+    manifest = {'version': '0.1.6', 'started_at': now(), 'ids': ids, 'layers': [],
                 'feeders': request.get('feeders', []), 'selection': request['selection'],
+                'scope_summary': request.get('scope_summary'),
                 'note': 'Each layer is fetched separately. This is not a transactionally consistent database snapshot.'}
     where = 'FeederID IN (' + ','.join(str(value) for value in ids) + ')'
     for key, label, view, geometry_type in chosen:
@@ -344,6 +346,31 @@ def fetch(arcpy, request, job):
     return {'snapshot': job, 'manifest': manifest}
 
 
+def write_hierarchy_summary(path, manifest):
+    columns = ['Export scope', 'Circle', 'Division', 'Subdivision', 'Grid', 'Grid code',
+               'Feeder ID', 'Feeder code', 'Feeder name', 'Layer', 'Records', 'Status']
+    records = [columns]
+    scope = manifest.get('selection', {}).get('export_scope', 'Selected feeders')
+    feeders = dict((int(row['id']), row) for row in manifest.get('feeders', []))
+    for layer in manifest['layers']:
+        for identity, count in sorted(layer['counts'].items(), key=lambda pair: int(pair[0])):
+            feeder = feeders.get(int(identity), {})
+            records.append([scope, feeder.get('circle'), feeder.get('division'), feeder.get('subdivision'),
+                            feeder.get('grid', feeder.get('substation')), feeder.get('grid_code'), identity,
+                            ', '.join(feeder.get('codes', [])), ', '.join(feeder.get('names', [])),
+                            layer['label'], count, 'Fetched' if count else 'No records in this layer'])
+    coverage = manifest.get('scope_summary') or {}
+    for row in coverage.get('unlinked_feeders', []):
+        records.append([scope, row.get('circle'), row.get('division'), row.get('subdivision'),
+                        row.get('substation'), row.get('grid_code'), '', row.get('code'), row.get('name'),
+                        '', '', 'Workbook code not linked to a live feeder'])
+    # Always-quoted CSV preserves commas, quotes, newlines and Unicode on Python 2/3.
+    with io.open(path, 'w', encoding='utf-8-sig', newline='') as handle:
+        for row in records:
+            cells = ['"' + clean(value).replace('"', '""') + '"' for value in row]
+            handle.write(','.join(cells) + '\r\n')
+
+
 def export(arcpy, request, job):
     snapshot = request['snapshot']
     with io.open(os.path.join(snapshot, 'manifest.json'), encoding='utf-8') as handle:
@@ -392,6 +419,7 @@ def export(arcpy, request, job):
     manifest['field_mapping'] = mappings
     manifest['shapefile_notes'] = 'Shapefile field names are limited to 10 characters. Null, Unicode, numeric and date/time representation follows ArcGIS shapefile conversion rules. The local geodatabase snapshot retains the fetched fields.'
     write_json(os.path.join(staging, 'manifest.json'), manifest)
+    write_hierarchy_summary(os.path.join(staging, 'hierarchy_summary.csv'), manifest)
     # Build fully before publishing. Refuse replacement even if another export wins a race.
     descriptor, temporary = tempfile.mkstemp(prefix='.disco_export_', suffix='.zip', dir=os.path.dirname(output))
     os.close(descriptor)
@@ -408,7 +436,8 @@ def export(arcpy, request, job):
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
-    return {'output': output, 'layers': len(manifest['layers']), 'rows': sum(e['rows'] for e in manifest['layers'])}
+    return {'output': output, 'layers': len(manifest['layers']), 'rows': sum(e['rows'] for e in manifest['layers']),
+            'unlinked_count': len((manifest.get('scope_summary') or {}).get('unlinked_feeder_codes', []))}
 
 
 def main():

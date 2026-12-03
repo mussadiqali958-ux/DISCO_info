@@ -168,6 +168,7 @@ def build_catalog(live_rows, hierarchy, primary_sheet=DEFAULT_HIERARCHY_SOURCE):
         item['grid'] = item['substation']
         item['mapping_basis'] = basis if chosen else ''
         item['mapping_sources'] = sorted(set(row.get('source', '') for row in chosen))
+        item['hierarchy_codes'] = sorted(set(clean(row.get('code')) for row in chosen if row.get('code')))
         item['hierarchy_source'] = primary_sheet
         item['hierarchy_filled_from'] = sorted(set(source for row in chosen for source in row.get('filled_from', [])))
         item['hierarchy_filled_fields'] = sorted(set(key for row in chosen for key in row.get('filled_fields', [])))
@@ -198,3 +199,55 @@ def filter_catalog(rows, query='', levels=None, mode='All'):
         if not query or any(query in clean(value).lower() for value in values):
             result.append(row)
     return result
+
+
+GROUP_SCOPES = {'Whole circle': 'circle', 'Whole division': 'division',
+                'Whole subdivision': 'subdivision', 'Whole grid': 'substation'}
+EXPORT_SCOPES = ['Selected feeders', 'Single feeder', 'Whole circle', 'Whole division',
+                 'Whole subdivision', 'Whole grid']
+
+
+def group_export_selection(catalog, reference, scope, levels):
+    if scope not in GROUP_SCOPES:
+        raise ValueError('Choose a valid whole-area export scope.')
+    level = GROUP_SCOPES[scope]
+    keys = HIERARCHY[:HIERARCHY.index(level) + 1]
+    if not levels.get(level) or levels[level] == 'All':
+        raise ValueError('Choose a ' + HIERARCHY_LABELS[level].lower() + ' name.')
+    selected = dict((key, levels[key]) for key in keys if levels.get(key) and levels[key] != 'All')
+    candidates = reference + catalog
+    paths = set(tuple(hierarchy_option(row, key) for key in keys) for row in candidates
+                if all(row.get(key) for key in keys)
+                and all(hierarchy_value_matches(row, key, value) for key, value in selected.items()))
+    if len(paths) > 1:
+        raise ValueError('This name occurs in more than one hierarchy branch. Choose its parent names as well.')
+    if not paths:
+        raise ValueError('The selected hierarchy branch has no reference records.')
+    filters = dict(zip(keys, next(iter(paths))))
+    feeders = filter_catalog(catalog, levels=filters)
+    expected = [row for row in reference if row.get('code')
+                and all(hierarchy_value_matches(row, key, value) for key, value in filters.items())]
+    linked = set()
+    for feeder in feeders:
+        linked.update(clean(code) for code in feeder.get('codes', []))
+        linked.update(clean(code) for code in feeder.get('hierarchy_codes', []))
+    missing = dict((clean(row['code']), row) for row in expected if clean(row['code']) not in linked)
+    summary = {'scope': scope, 'hierarchy': filters, 'matched_live_feeders': len(feeders),
+               'reference_feeder_codes': sorted(set(clean(row['code']) for row in expected)),
+               'unlinked_feeder_codes': sorted(missing),
+               'unlinked_feeders': [missing[code] for code in sorted(missing)]}
+    return feeders, summary
+
+
+def reference_feeders(hierarchy, primary_sheet=DEFAULT_HIERARCHY_SOURCE):
+    known = {}
+    for row in hierarchy:
+        value = clean(row.get('id'))
+        if not value.isdigit() or int(value) <= 0:
+            continue
+        item = known.setdefault(int(value), {'id': int(value), 'codes': [], 'names': []})
+        if row.get('code'):
+            item['codes'].append(clean(row['code']))
+        if row.get('name'):
+            item['names'].append(clean(row['name']))
+    return build_catalog(list(known.values()), hierarchy, primary_sheet)

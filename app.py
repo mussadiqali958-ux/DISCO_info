@@ -19,7 +19,7 @@ except ImportError:
     import tkinter as tk
     from tkinter import ttk, filedialog as dialogs, messagebox as messages
     import queue
-from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids, string_type, HIERARCHY_LABELS, DEFAULT_HIERARCHY_SOURCE, hierarchy_sources, hierarchy_reference, hierarchy_option, hierarchy_value_matches
+from model import LAYERS, HIERARCHY, build_catalog, filter_catalog, feeder_ids, string_type, HIERARCHY_LABELS, DEFAULT_HIERARCHY_SOURCE, hierarchy_sources, hierarchy_reference, hierarchy_option, hierarchy_value_matches, GROUP_SCOPES, EXPORT_SCOPES, group_export_selection, reference_feeders
 from hierarchy_import import import_workbook
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -55,12 +55,17 @@ class Application(object):
         self.config = load_json(os.path.join(STATE, 'settings.json'), {})
         self.hierarchy = load_json(os.path.join(STATE, 'hierarchy_v2.json.gz'), load_json(os.path.join(BASE, 'data', 'hierarchy.json.gz'), []))
         self.hierarchy_source = tk.StringVar(value=self.config.get('hierarchy_sheet', DEFAULT_HIERARCHY_SOURCE))
+        self.reference_catalog = reference_feeders(self.hierarchy, self.hierarchy_source.get())
         self.live_rows = []
         self.catalog = []
         self.basket = {}
         self.snapshot = None
         self.process = None
         self.available = []
+        self.pending_scope_fetch = False
+        self.pending_export = None
+        self.cancelled = False
+        self.feeder_labels = {}
         self.events = queue.Queue()
         self.busy_controls = []
         self.page_canvases = {}
@@ -69,12 +74,15 @@ class Application(object):
         self.connection = tk.StringVar(value=self.config.get('connection', ''))
         self.query = tk.StringVar()
         self.search_mode = tk.StringVar(value='All')
+        self.export_scope = tk.StringVar(value='Selected feeders')
+        self.scope_note = tk.StringVar()
         self.levels = dict((key, tk.StringVar(value='All')) for key in HIERARCHY)
         self.layer_vars = dict((key, tk.BooleanVar(value=True)) for key, label, view, shape in LAYERS)
         self.status = tk.StringVar(value='Connect VPN, select your MXD or SDE file, then load live feeders.')
         self.summary = tk.StringVar(value='0 feeders selected')
         self.create_ui()
         self.update_filters()
+        self.apply_scope_controls()
         root.report_callback_exception = self.callback_error
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.poll_timer = root.after(150, self.poll)
@@ -104,6 +112,12 @@ class Application(object):
         # Pack the action bar first so it always receives screen space.
         footer = ttk.Frame(outer, padding=(0, 7, 0, 0))
         footer.pack(side='bottom', fill='x')
+        primary_actions = ttk.Frame(footer)
+        primary_actions.pack(fill='x', pady=(0, 5))
+        self.scope_export_button = self.button(primary_actions, 'Fetch & export ZIP', self.fetch_and_export, style='Accent.TButton')
+        self.scope_export_button.pack(side='left')
+        self.scope_label = ttk.Label(primary_actions, textvariable=self.scope_note, wraplength=600)
+        self.scope_label.pack(side='left', padx=10, fill='x', expand=True)
         actions = ttk.Frame(footer)
         actions.pack(fill='x')
         self.fetch_button = self.button(actions, 'Fetch live data', self.fetch, style='Accent.TButton')
@@ -122,7 +136,7 @@ class Application(object):
         heading = ttk.Frame(outer)
         heading.pack(fill='x')
         ttk.Label(heading, text='DISCO Live Network Export', style='Title.TLabel').pack(side='left')
-        ttk.Label(heading, text='Pilot 0.1.5').pack(side='right')
+        ttk.Label(heading, text='Pilot 0.1.6').pack(side='right')
         connection = ttk.LabelFrame(outer, text='Server connection', padding=6)
         connection.pack(fill='x', pady=6)
         for row, (label, variable, kind) in enumerate([('MXD or SDE', self.source, 'source'), ('SDE override', self.connection, 'connection')]):
@@ -149,6 +163,13 @@ class Application(object):
         logs = ttk.Frame(tabs, padding=8)
         tabs.add(logs, text='Operation log')
         self.tabs = tabs
+        scope_row = ttk.Frame(selection)
+        scope_row.pack(fill='x', pady=(0, 5))
+        ttk.Label(scope_row, text='Export scope').pack(side='left')
+        self.scope_box = ttk.Combobox(scope_row, textvariable=self.export_scope, values=EXPORT_SCOPES, state='readonly', width=24)
+        self.scope_box.pack(side='left', padx=8)
+        self.scope_box.bind('<<ComboboxSelected>>', self.scope_changed)
+        self.busy_controls.append(self.scope_box)
         ttk.Label(selection, text='Circle > Division > Subdivision > Grid > Feeder').pack(anchor='w', pady=(0, 6))
         filters = ttk.Frame(selection)
         filters.pack(fill='x')
@@ -166,32 +187,39 @@ class Application(object):
         search = ttk.Frame(selection)
         search.pack(fill='x', pady=5)
         mode = ttk.Combobox(search, textvariable=self.search_mode, values=['All', 'ID', 'Code', 'Name'], state='readonly', width=7)
+        self.search_box = mode
         mode.pack(side='left')
         mode.bind('<<ComboboxSelected>>', lambda event: self.render_results())
         self.search_entry = ttk.Entry(search, textvariable=self.query)
         self.search_entry.pack(side='left', fill='x', expand=True, padx=6)
         self.search_entry.bind('<KeyRelease>', self.schedule_search)
         self.search_entry.bind('<Return>', lambda event: self.add_selected() if self.results.selection() else self.add_query_ids())
-        self.button(search, 'Add matching', self.add_matching).pack(side='right')
+        self.matching_button = self.button(search, 'Add matching', self.add_matching)
+        self.matching_button.pack(side='right')
         self.search_hint = tk.StringVar(value='Load live feeders to search names and codes, or add a feeder ID below to fetch directly.')
         ttk.Label(selection, textvariable=self.search_hint, wraplength=900).pack(anchor='w', pady=(0, 4))
         self.results = self.table(selection, ['id', 'codes', 'names', 'circle', 'division', 'subdivision', 'substation', 'mapping'], height=6)
         self.results.bind('<Double-1>', lambda event: self.add_selected())
         choices = ttk.Frame(selection)
         choices.pack(fill='x', pady=5)
-        self.button(choices, 'Add selected rows', self.add_selected).pack(side='left')
-        self.button(choices, 'Remove selected', self.remove_selected).pack(side='left', padx=5)
-        self.button(choices, 'Clear selection', self.clear_selection).pack(side='left')
+        self.selection_buttons = []
+        for label, command in [('Add selected rows', self.add_selected), ('Remove selected', self.remove_selected), ('Clear selection', self.clear_selection)]:
+            control = self.button(choices, label, command)
+            control.pack(side='left', padx=(0, 5))
+            self.selection_buttons.append(control)
         direct = ttk.Frame(selection)
         direct.pack(fill='x', pady=5)
-        ttk.Label(direct, text='Feeder ID(s)').pack(side='left')
-        self.manual_ids = ttk.Entry(direct, width=28)
+        ttk.Label(direct, text='Feeder ID / name').pack(side='left')
+        self.manual_ids = ttk.Combobox(direct, width=40, state='normal')
         self.manual_ids.pack(side='left', fill='x', expand=True, padx=6)
         self.manual_ids.bind('<Return>', lambda event: self.add_ids())
+        self.manual_ids.bind('<<ComboboxSelected>>', self.choose_feeder)
+        self.manual_ids.bind('<KeyRelease>', lambda event: self.update_feeder_choices(typed=True))
         self.busy_controls.append(self.manual_ids)
-        self.button(direct, 'Add IDs', self.add_ids).pack(side='left')
+        self.add_ids_button = self.button(direct, 'Add feeder / IDs', self.add_ids)
+        self.add_ids_button.pack(side='left')
         ttk.Label(selection, text='Selected feeders').pack(anchor='w')
-        self.selected = self.table(selection, ['id', 'codes', 'names', 'circle', 'substation'], height=3)
+        self.selected = self.table(selection, ['id', 'codes', 'names'] + HIERARCHY, height=3)
         layers = ttk.LabelFrame(selection, text='Layers to fetch', padding=5)
         layers.pack(fill='x', pady=5)
         for i, (key, label, view, shape) in enumerate(LAYERS):
@@ -211,7 +239,7 @@ class Application(object):
         log_scroll.pack(side='right', fill='y')
         self.log.pack(fill='both', expand=True)
         self.log.configure(state='disabled')
-        self.log_message('Pilot 0.1.5 ready. Select a source, then load feeders or add IDs directly.')
+        self.log_message('Pilot 0.1.6 ready. Select a source, then load feeders or add IDs directly.')
         self.root.bind_all('<MouseWheel>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-4>', self.mouse_scroll, add='+')
         self.root.bind_all('<Button-5>', self.mouse_scroll, add='+')
@@ -220,6 +248,7 @@ class Application(object):
     def resize_status(self, event):
         if event.widget == self.root:
             self.status_label.configure(wraplength=max(250, event.width - 150))
+            self.scope_label.configure(wraplength=max(250, event.width - 300))
 
     def scroll_page(self, tabs, label):
         page = ttk.Frame(tabs)
@@ -312,6 +341,7 @@ class Application(object):
             if self.hierarchy_source.get() not in sources:
                 self.hierarchy_source.set(DEFAULT_HIERARCHY_SOURCE if DEFAULT_HIERARCHY_SOURCE in sources else ('FID' if 'FID' in sources else sources[0]))
             self.snapshot = None
+            self.reference_catalog = reference_feeders(rows, self.hierarchy_source.get())
             self.catalog = build_catalog(self.live_rows, rows, self.hierarchy_source.get())
             # Existing basket records must be selected again after hierarchy changes.
             self.basket.clear()
@@ -320,6 +350,8 @@ class Application(object):
                 self.levels[key].set('All')
             self.update_filters()
             self.render_results()
+            self.refresh_scope()
+            self.apply_scope_controls()
             self.log_message('Imported {0} hierarchy reference entries locally.'.format(len(rows)))
             messages.showinfo('Hierarchy imported', 'Imported {0} feeder reference entries. Load live feeders or select them again.'.format(len(rows)))
         except Exception as error:
@@ -329,12 +361,123 @@ class Application(object):
         self.snapshot = None
         self.basket.clear()
         self.render_basket()
+        self.reference_catalog = reference_feeders(self.hierarchy, self.hierarchy_source.get())
         self.catalog = build_catalog(self.live_rows, self.hierarchy, self.hierarchy_source.get())
         for variable in self.levels.values():
             variable.set('All')
         self.update_filters()
         self.render_results()
+        self.refresh_scope()
+        self.apply_scope_controls()
         self.status.set('Hierarchy source: ' + self.hierarchy_source.get() + '. Select the hierarchy and load live feeders.')
+
+    def scope_changed(self, event=None):
+        self.snapshot = None
+        self.pending_scope_fetch = False
+        self.pending_export = None
+        self.basket.clear()
+        self.manual_ids.delete(0, 'end')
+        key = GROUP_SCOPES.get(self.export_scope.get())
+        if key:
+            for lower in HIERARCHY[HIERARCHY.index(key) + 1:]:
+                self.levels[lower].set('All')
+        self.update_filters()
+        self.refresh_scope()
+        self.apply_scope_controls()
+        self.render_results()
+
+    def apply_scope_controls(self):
+        key = GROUP_SCOPES.get(self.export_scope.get())
+        for index, level in enumerate(HIERARCHY):
+            disabled = key is not None and index > HIERARCHY.index(key)
+            self.level_boxes[level].state(['disabled'] if disabled else ['!disabled'])
+        for control in self.selection_buttons + [self.manual_ids, self.add_ids_button, self.search_entry, self.search_box, self.matching_button]:
+            control.state(['disabled'] if key else ['!disabled'])
+
+    def scope_details(self):
+        reference = hierarchy_reference(self.hierarchy, self.hierarchy_source.get())
+        levels = dict((key, variable.get()) for key, variable in self.levels.items())
+        return group_export_selection(self.catalog, reference, self.export_scope.get(), levels)
+
+    def refresh_scope(self):
+        if self.export_scope.get() not in GROUP_SCOPES:
+            self.scope_note.set('Select feeder IDs/names, or choose a whole-area export scope.')
+            self.render_basket()
+            return None
+        try:
+            rows, coverage = self.scope_details()
+        except ValueError as error:
+            self.basket.clear()
+            self.scope_note.set(string_type(error))
+            self.render_basket()
+            return None
+        for key, value in coverage['hierarchy'].items():
+            self.levels[key].set(value)
+        self.basket = dict((row['id'], row) for row in rows)
+        unlinked = len(coverage['unlinked_feeder_codes'])
+        self.scope_note.set('{0}: {1} live feeders | {2} unlinked workbook codes (see summary).'.format(self.export_scope.get(), len(rows), unlinked))
+        self.render_basket()
+        self.update_filters()
+        return coverage
+
+    def feeder_options(self):
+        choices = dict((row['id'], row) for row in self.reference_catalog)
+        choices.update((row['id'], row) for row in self.catalog)
+        return list(choices.values())
+
+    def update_feeder_choices(self, typed=False):
+        levels = dict((key, value.get()) for key, value in self.levels.items() if value.get() != 'All')
+        choices = self.feeder_options()
+        rows = filter_catalog(choices, levels=levels)
+        labels = {}
+        for row in rows:
+            label = '{0} | {1} | Code {2}'.format(row['id'], ', '.join(row.get('names', [])), ', '.join(row.get('codes', [])))
+            labels[label] = row['id']
+        self.feeder_labels = labels
+        query = self.manual_ids.get().strip().lower() if typed else ''
+        self.manual_ids['values'] = sorted((label for label in labels if not query or query in label.lower()), key=lambda label: labels[label])
+
+    def choose_feeder(self, event=None):
+        self.add_ids()
+
+    def prepare_fetch_selection(self, require_live=True):
+        if not self.source.get().strip():
+            raise ValueError('Select your MXD or SDE file first.')
+        if not any(variable.get() for variable in self.layer_vars.values()):
+            raise ValueError('Choose at least one layer to fetch.')
+        coverage = None
+        if self.export_scope.get() in GROUP_SCOPES:
+            coverage = self.refresh_scope()
+            if coverage is None:
+                raise ValueError(self.scope_note.get())
+            if require_live and not self.basket:
+                raise ValueError('No live feeders match this hierarchy. Check the hierarchy mapping and operation log.')
+        else:
+            if not self.basket and self.manual_ids.get().strip():
+                self.add_ids()
+            if not self.basket:
+                self.add_query_ids()
+            if not self.basket:
+                raise ValueError('Choose a feeder from the dropdown or enter feeder IDs.')
+            if self.export_scope.get() == 'Single feeder' and len(self.basket) != 1:
+                raise ValueError('Single feeder scope requires exactly one feeder.')
+        return self.selection(), coverage
+
+    def fetch_and_export(self):
+        if self.process:
+            return
+        try:
+            self.prepare_fetch_selection(require_live=False)
+        except ValueError as error:
+            messages.showinfo('Selection', string_type(error))
+            return
+        filename = 'FESCO_' + self.export_scope.get().replace(' ', '_') + '_' + datetime.datetime.now().strftime('%Y%m%d_%H%M%S') + '.zip'
+        output = dialogs.asksaveasfilename(initialfile=filename, defaultextension='.zip', filetypes=[('ZIP archive', '*.zip')])
+        if output:
+            if os.path.exists(output):
+                messages.showerror('Output exists', 'Choose a new ZIP filename.')
+                return
+            self.fetch(output=output)
 
     def connect(self):
         if not self.source.get().strip():
@@ -346,7 +489,11 @@ class Application(object):
         index = HIERARCHY.index(key)
         for following in HIERARCHY[index + 1:]:
             self.levels[following].set('All')
+        if self.export_scope.get() == 'Single feeder':
+            self.basket.clear()
+            self.manual_ids.delete(0, 'end')
         self.update_filters()
+        self.refresh_scope()
         self.render_results()
 
     def update_filters(self):
@@ -365,11 +512,17 @@ class Application(object):
             self.level_boxes[key]['values'] = ['All'] + options
 
     def matching(self):
+        if self.export_scope.get() in GROUP_SCOPES:
+            try:
+                return self.scope_details()[0]
+            except ValueError:
+                return []
         levels = dict((key, variable.get()) for key, variable in self.levels.items() if variable.get() != 'All')
         return filter_catalog(self.catalog, self.query.get(), levels, self.search_mode.get())
 
     def render_results(self):
         self.search_timer = None
+        self.update_feeder_choices()
         for value in self.results.get_children():
             self.results.delete(value)
         matches = self.matching()
@@ -392,20 +545,35 @@ class Application(object):
         self.add_rows(rows)
 
     def add_rows(self, rows):
-        if self.process:
+        if self.process or self.export_scope.get() in GROUP_SCOPES:
             return
         for row in rows:
             self.basket[row['id']] = row
         self.render_basket()
 
     def add_ids(self):
+        if self.process or self.export_scope.get() in GROUP_SCOPES:
+            return
+        text = self.manual_ids.get().strip()
+        text = str(self.feeder_labels[text]) if text in self.feeder_labels else text
         try:
-            values = feeder_ids(self.manual_ids.get().split(','))
+            values = feeder_ids(text.split(','))
+            if self.export_scope.get() == 'Single feeder':
+                if len(values) != 1:
+                    raise ValueError('Choose one feeder ID for Single feeder scope.')
+                self.basket.clear()
         except ValueError as error:
             messages.showerror('Feeder IDs', string_type(error))
             return
-        lookup = dict((r['id'], r) for r in self.catalog)
+        choices = self.feeder_options()
+        lookup = dict((r['id'], r) for r in choices)
         self.add_rows([lookup.get(i, {'id': i, 'codes': [], 'names': [], 'mapping': 'Manual ID'}) for i in values])
+        if self.export_scope.get() == 'Single feeder' and self.basket:
+            chosen = self.basket[values[0]]
+            for key in HIERARCHY:
+                self.levels[key].set(hierarchy_option(chosen, key) or 'All')
+            self.update_filters()
+            self.render_results()
 
     def remove_selected(self):
         for value in self.selected.selection():
@@ -420,33 +588,41 @@ class Application(object):
         for value in self.selected.get_children():
             self.selected.delete(value)
         for identity in sorted(self.basket):
-            self.selected.insert('', 'end', iid=str(identity), values=self.display(self.basket[identity], ['id', 'codes', 'names', 'circle', 'substation']))
+            self.selected.insert('', 'end', iid=str(identity), values=self.display(self.basket[identity], ['id', 'codes', 'names'] + HIERARCHY))
         self.summary.set('{0} feeders selected'.format(len(self.basket)))
 
     def selection(self):
         return {'source': self.source.get().strip(), 'connection': self.connection.get().strip(),
+                'export_scope': self.export_scope.get(),
+                'scope_levels': dict((key, self.levels[key].get()) for key in HIERARCHY[:HIERARCHY.index(GROUP_SCOPES[self.export_scope.get()]) + 1]) if self.export_scope.get() in GROUP_SCOPES else {},
                 'hierarchy_source': self.hierarchy_source.get(), 'ids': sorted(self.basket), 'layers': [key for key, label, view, shape in LAYERS if self.layer_vars[key].get()]}
 
-    def fetch(self):
-        if not self.source.get().strip():
-            messages.showinfo('Connection', 'Select your MXD or SDE file first.')
+    def fetch(self, output=None, refresh_scope=True):
+        if self.process:
             return
-        if not self.basket and self.manual_ids.get().strip():
-            self.add_ids()
-        if not self.basket:
-            self.add_query_ids()
-        selected = self.selection()
-        if not selected['ids'] or not selected['layers']:
-            messages.showinfo('Selection', 'Choose at least one feeder and one layer.')
+        self.pending_export = None
+        self.pending_scope_fetch = False
+        grouped = self.export_scope.get() in GROUP_SCOPES
+        try:
+            selected, coverage = self.prepare_fetch_selection(require_live=not grouped or not refresh_scope)
+        except ValueError as error:
+            messages.showinfo('Selection', string_type(error))
+            return
+        self.snapshot = None
+        if grouped and refresh_scope:
+            self.pending_scope_fetch = True
+            self.pending_export = output
+            self.start('catalog', {})
             return
         unavailable = set(selected['layers']) - set(self.available) if self.available else set()
         if unavailable:
             messages.showerror('Unavailable layers', 'These layers were unavailable at connection check: ' + ', '.join(sorted(unavailable)))
             return
-        self.snapshot = None
-        self.fetch_info.set('Fetching a new selection. Export becomes available after a successful fetch.')
+        self.pending_export = output
+        self.fetch_info.set('Fetching the selected scope. Export becomes available after a successful fetch.')
         selected['selection'] = dict(selected)
         selected['feeders'] = [self.basket[i] for i in sorted(self.basket)]
+        selected['scope_summary'] = coverage
         self.start('fetch', selected)
 
     def export(self):
@@ -477,6 +653,7 @@ class Application(object):
             self.render_basket()
             self.render_results()
         save_json(os.path.join(STATE, 'settings.json'), {'source': self.source.get(), 'connection': self.connection.get(), 'hierarchy_sheet': self.hierarchy_source.get()})
+        self.cancelled = False
         self.request = request
         self.job = job
         self.result_path = os.path.join(job, 'result.json')
@@ -496,6 +673,8 @@ class Application(object):
             self.process.stdin.close()
         except Exception as error:
             self.process = None
+            self.pending_scope_fetch = False
+            self.pending_export = None
             self.status.set('Start failed: ' + string_type(error))
             self.log_message('Worker could not start: ' + string_type(error))
             self.tabs.select(2)
@@ -527,10 +706,17 @@ class Application(object):
             self.progress.stop()
             for control in self.busy_controls:
                 control.state(['!disabled'])
+            self.apply_scope_controls()
             response = load_json(self.result_path, {'ok': False, 'error': 'Worker stopped before producing a result (exit code {0}). See the operation log.'.format(code)})
-            if response.get('ok') and code == 0:
+            if self.cancelled:
+                self.cancelled = False
+                self.status.set('Operation cancelled.')
+                self.log_message('Operation cancelled.')
+            elif response.get('ok') and code == 0:
                 self.finished(self.request['action'], response['data'])
             else:
+                self.pending_scope_fetch = False
+                self.pending_export = None
                 error = response.get('error', 'Worker failed.')
                 self.status.set('Failed: ' + error[:220])
                 self.tabs.select(2)
@@ -545,6 +731,8 @@ class Application(object):
             self.catalog = build_catalog(self.live_rows, self.hierarchy, self.hierarchy_source.get())
             self.available = data['available']
             self.update_filters()
+            self.refresh_scope()
+            self.apply_scope_controls()
             self.render_results()
             counts = {}
             for row in self.catalog:
@@ -556,6 +744,10 @@ class Application(object):
             if data.get('warnings'):
                 self.tabs.select(2)
                 messages.showwarning('Some layers unavailable', '\n'.join(data['warnings']))
+            if self.pending_scope_fetch:
+                output = self.pending_export
+                self.pending_scope_fetch = False
+                self.fetch(output=output, refresh_scope=False)
         elif action == 'fetch':
             self.snapshot = data
             for value in self.counts.get_children():
@@ -568,9 +760,13 @@ class Application(object):
             self.fetch_info.set('Stored snapshot: ' + data['snapshot'] + '. Fetch finished (UTC): ' + data['manifest']['finished_at'])
             self.tabs.select(1)
             self.status.set('Fetch complete. Review records, then export the fetched selection.')
+            if self.pending_export:
+                output = self.pending_export
+                self.pending_export = None
+                self.start('export', {'snapshot': self.snapshot['snapshot'], 'output': output})
         elif action == 'export':
             self.status.set('Export saved: ' + data['output'])
-            messages.showinfo('Export complete', 'Saved one ZIP containing {0} selected layers.\n\n{1}'.format(data['layers'], data['output']))
+            messages.showinfo('Export complete', 'Saved one ZIP containing {0} layers and hierarchy_summary.csv.\nUnlinked workbook feeder codes: {1}\n\n{2}'.format(data['layers'], data.get('unlinked_count', 0), data['output']))
         self.log_message(action.title() + ' completed.')
 
     def show_sample(self, event=None):
@@ -593,7 +789,11 @@ class Application(object):
 
     def cancel(self):
         if self.process and messages.askyesno('Cancel', 'Stop the current operation? Incomplete fetches will remain in the job folder for diagnosis.'):
-            self.process.terminate()
+            self.cancelled = True
+            self.pending_scope_fetch = False
+            self.pending_export = None
+            if self.process.poll() is None:
+                self.process.terminate()
             self.log_message('Cancellation requested.')
 
     def close(self):

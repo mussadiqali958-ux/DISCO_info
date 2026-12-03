@@ -1,5 +1,15 @@
 # Changes
 
+## 0.1.6
+
+- Added explicit whole-circle, division, subdivision, grid and single/multiple feeder export scopes.
+- Added a searchable feeder ID/name/code dropdown with explicit workbook IDs and live catalogue updates.
+- Automatically select every mapped feeder within the chosen named area, ignoring lower filters.
+- Added one-click live catalogue refresh, fetch and ZIP export.
+- Included complete hierarchy and per-layer feeder counts in hierarchy_summary.csv.
+- Reported workbook codes that could not be linked to live feeders without claiming zero records.
+- Added 15 regressions for grouped scope, duplicate names, dropdown IDs, coverage and the complete GUI workflow.
+
 ## 0.1.5
 
 - Added the dated feeder sheet, hierarchy codes and a selectable primary source.

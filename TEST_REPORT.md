@@ -1,4 +1,4 @@
-# DISCO Pilot 0.1.5 test coverage
+# DISCO Pilot 0.1.6 test coverage
 
 The earlier v0.1.2 tests ran on Linux with CPython 2.7 and Python 3, a Tk display, and simulated ArcPy records. Windows CreateProcess behaviour was missing from that validation. The reported environment error exposed that gap.
 
@@ -24,7 +24,7 @@ The earlier v0.1.2 tests ran on Linux with CPython 2.7 and Python 3, a Tk displa
 | Interface | 800x550 windows, three Tk scaling values, mouse-wheel scrolling, fixed action buttons and displayed callback errors |
 | Python compatibility | ASCII settings, Unicode records, worker request/result JSON and actual CPython 2.7 execution |
 
-The suite contains 40 unittest tests. The combination test performs 381 fetch/export cases inside one test. Simulated ArcPy adapters supply test records and simulate geometry conversion.
+The suite contains 55 unittest tests. The combination test performs 381 fetch/export cases inside one test. Simulated ArcPy adapters supply test records and simulate geometry conversion.
 
 ## MXD field-resolution regression
 
@@ -36,13 +36,17 @@ The workbook importer was independently compared with openpyxl for all 4,772 ext
 
 New regressions cover primary-source precedence, source switching, hierarchy codes, explicit ID/code bridges, conservative grid supplementation, partial records, equal grid names with distinct codes, and offline hierarchy browsing with selection preservation after connection.
 
-## Native Windows results
+## Whole-area export verification
 
-Passed on Windows Server 2025 with x86 Python 2.7.18 through both python.exe and pythonw.exe. Each run passed all 40 tests, including the 381 simulated fetch/export layer-selection cases.
+New tests exercise whole circle, division, subdivision and coded grid selection, complete descendant selection, unique-parent resolution, duplicate-name ambiguity, rejection of an unselected area, explicit workbook ID dropdown values, ID/code bridges and unlinked reference coverage. CSV tests cover hierarchy, per-layer counts, Unicode, commas and quotes.
 
-[Successful native Windows run](https://github.com/mussadiqali958-ux/DISCO_info/actions/runs/47078528892)
+Actual Tk tests exercise one-click whole-circle catalogue refresh, fetch and export across all seven layers; name-based division export; single-feeder dropdown selection with duplicate feeder names; unlinked-code reporting; and rejection of empty area selections. Fixed footer visibility is checked at three scale values in an 800x550 window.
 
-The Linux CPython 2.7.18 and Python 3 runs also passed all 40 tests. Actual ArcGIS/server access remains a live validation requirement.
+## Execution results
+
+Linux CPython 2.7.18 and Python 3 each passed all 55 tests with a real Tk display and simulated ArcPy. Each suite also performs the 381 layer/feeder selection combinations above. Native Windows validation for this version is pending.
+
+The backend adapter supplies simulated records and geometry conversions. Actual ArcGIS/server access remains a live validation requirement.
 
 ## Validation still requiring the user's environment
 
