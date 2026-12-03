@@ -44,7 +44,9 @@ Actual Tk tests exercise one-click whole-circle catalogue refresh, fetch and exp
 
 ## Execution results
 
-Linux CPython 2.7.18 and Python 3 each passed all 55 tests with a real Tk display and simulated ArcPy. Each suite also performs the 381 layer/feeder selection combinations above. Native Windows validation for this version is pending.
+Linux CPython 2.7.18 and Python 3 each passed all 55 tests with a real Tk display and simulated ArcPy. Each suite also performs the 381 layer/feeder selection combinations above. Windows Server 2025 with x86 CPython 2.7.18 also passed all 55 tests through both python.exe and pythonw.exe, with zero failures or errors.
+
+[Successful native Windows run](https://github.com/mussadiqali958-ux/DISCO_info/actions/runs/47110311247)
 
 The backend adapter supplies simulated records and geometry conversions. Actual ArcGIS/server access remains a live validation requirement.
 
